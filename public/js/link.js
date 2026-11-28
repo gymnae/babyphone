@@ -14,6 +14,7 @@ import { roomAuthFor, deviceId } from './store.js';
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 const MAX_CLOCK_SKEW_MS = 60_000;
+const ROLES = new Set(['baby', 'parent', 'pair']);   // pair: the room where a new device is added
 
 export class Link {
     constructor({ key, role }) {
@@ -116,6 +117,13 @@ export class Link {
                 headers: { 'Content-Type': 'text/plain' },
                 body: JSON.stringify({ auth: this.auth, role: this.role, device: deviceId() }),
             });
+            if (res.status === 410) {
+                // The family moved to a new key without this device (see family.js).
+                this.wanted = false;
+                this.setStatus('retired');
+                this.emit('retired');
+                return;
+            }
             if (!res.ok) throw new Error(`token ${res.status}`);
             const { token, serverUrl } = await res.json();
             await this.room.connect(serverUrl, token, { autoSubscribe: true });
@@ -153,14 +161,14 @@ export class Link {
     }
 
     async onData(payload, participant, topic) {
-        if (!topic?.startsWith('bp.') || !participant) return;
+        if (!/^(bp|pair)\./.test(topic || '') || !participant) return;
         // Only the family key can seal a message. Anything that does not open is not from the family.
         const env = await open(this.dataKey, topic, payload);
         if (!env) {
             this.emit('rejected', participant, 'not sealed with the family key');
             return;
         }
-        if (!env || env.p !== topic || (env.r !== 'baby' && env.r !== 'parent') || typeof env.s !== 'string'
+        if (!env || env.p !== topic || !ROLES.has(env.r) || typeof env.s !== 'string'
             || !Number.isSafeInteger(env.n) || typeof env.t !== 'number' || typeof env.m !== 'object' || env.m === null) return;
         // The server assigns identities; the encrypted claim must match it.
         if (participant.identity !== `${env.r}-${env.d}`) {

@@ -1,9 +1,11 @@
 // Security regression test. Plays an attacker who does NOT have the family key:
 //   1. one who only learned the room name (e.g. from a room listing on the shared LiveKit server),
 //   2. one who got into the room anyway (a leaked token, or access to the LiveKit API keys),
-//      without encryption, and with encryption but the wrong key.
-// Neither may talk to the child, control the baby station, fake the "all quiet" status,
-// or keep the parent's connection-lost alarm from going off.
+//      without encryption, and with encryption but the wrong key,
+//   3. one who got hold of a pairing code (a screenshot, a forwarded link),
+//   4. a phone that was removed from the family but kept the old key, and one that was off then.
+// None may talk to the child, control the baby station, fake the "all quiet" status, keep the
+// parent's connection-lost alarm from going off, or get the (new) family key.
 //
 // Needs the app and a LiveKit dev server (see e2e.mjs). Env: BASE, CHROMIUM,
 // LIVEKIT_HTTP_URL (default http://127.0.0.1:7880), LIVEKIT_API_KEY / LIVEKIT_API_SECRET (dev keys).
@@ -11,6 +13,7 @@ import { chromium } from 'playwright-core';
 import { AccessToken, RoomServiceClient } from 'livekit-server-sdk';
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
+import { pair, openInvite, askToJoin, request, storeOf } from './helpers.mjs';
 
 const BASE = process.env.BASE || 'http://localhost:3000';
 const LK_HTTP = process.env.LIVEKIT_HTTP_URL || 'http://127.0.0.1:7880';
@@ -107,7 +110,36 @@ try {
     await baby.click('#btn-create'); await baby.click('#btn-role-baby'); await baby.click('#btn-start');
     const key = await baby.evaluate(() => JSON.parse(localStorage.getItem('babyphone.v1')).key);
     const parent = await phone();
-    await parent.goto(`${BASE}/#pair=${key}`); await parent.click('#btn-role-parent'); await parent.click('#btn-start');
+
+    // ---- 0. A leaked pairing code ----
+    const link = await openInvite(baby);
+    assert.ok(!link.includes(key), 'the pairing code does not contain the family key');
+    const thief = await phone();
+    const thiefCode = await askToJoin(thief, link, 'Totally Grandma');
+    const asked = await request(baby);
+    assert.equal(asked.name, 'Totally Grandma');
+    assert.equal(asked.code, thiefCode);
+    await baby.click('#btn-pair-deny');
+    await thief.waitForSelector('#join-error:not([hidden])', { timeout: 10000 });
+    assert.equal((await storeOf(thief)).key ?? null, null, 'a denied phone gets no key');
+    // The real phone then uses the same, still open code.
+    const realCode = await askToJoin(parent, link, 'Parent phone');
+    assert.notEqual(realCode, thiefCode, 'each phone gets its own code');
+    assert.equal((await request(baby)).code, realCode);
+    await baby.click('#btn-pair-allow');
+    await parent.waitForSelector('#screen-role:not([hidden])', { timeout: 15000 });
+    await baby.click('#pair-done [data-close]');
+    // Once used, the code is gone: the thief tries again and nobody answers.
+    const thief2 = await phone();
+    await thief2.goto(link);
+    await thief2.fill('#join-name', 'Again');
+    await thief2.click('#btn-join');
+    await sleep(6000);
+    assert.equal(await thief2.$eval('#join-code', el => el.textContent), '····', 'nobody answers a used code');
+    assert.equal((await storeOf(thief2)).key ?? null, null);
+    step('pairing code: no key inside, a stranger needs approval (denied), single use');
+
+    await parent.click('#btn-role-parent'); await parent.click('#btn-start');
     await parent.waitForFunction(() => ['quiet', 'sound'].includes(document.querySelector('#hero').dataset.state), null, { timeout: 20000 });
     await baby.waitForFunction(() => window.__babyphone.link.peers('parent').length === 1, null, { timeout: 15000 });
     step('family paired; the baby station sees exactly one verified parent');
@@ -124,9 +156,9 @@ try {
     step('a leaked room name does not get a token for that room');
 
     // ---- 2. Attacker inside the room: no encryption ----
-    const mint = async identity => {
+    const mint = async (identity, room = roomName) => {
         const at = new AccessToken(LK_KEY, LK_SECRET, { identity, ttl: '10m' });
-        at.addGrant({ roomJoin: true, room: roomName, canPublish: true, canSubscribe: true, canPublishData: true });
+        at.addGrant({ roomJoin: true, room, canPublish: true, canSubscribe: true, canPublishData: true });
         return at.toJwt();
     };
     const serverUrl = await (await post({ auth: 'b'.repeat(64), role: 'baby', device: 'abcdefgh' })).json().then(r => r.serverUrl);
@@ -154,8 +186,45 @@ try {
     assert.equal(s2.camera, false); assert.equal(s2.mode, 'auto');
     step('wrong-key intruder: no audio to the child, commands ignored');
 
-    // ---- 4. Fake "all quiet" while the real baby station is gone ----
-    const fakeBaby = await intruder(await mint('baby-intruder3'), serverUrl);
+    // ---- 4. Removed phones ----
+    // A second parent phone that is off when a third one is removed.
+    const sleeper = await phone();
+    await pair(baby, sleeper, 'Old tablet');
+    const sleeperStore = await storeOf(sleeper);
+    await sleeper.close();
+    const lost = await phone();
+    await pair(baby, lost, 'Lost phone');
+    await lost.click('#btn-role-parent'); await lost.click('#btn-start');
+    await baby.waitForFunction(() => window.__babyphone.link.peers('parent').length === 2, null, { timeout: 20000 });
+    const lostStore = await storeOf(lost);
+    const removedKey = lostStore.key;
+    await baby.evaluate(id => window.__babyphone.family.remove(id), lostStore.device);
+    await lost.waitForSelector('#screen-gone:not([hidden])', { timeout: 15000 });
+    const newKey = (await storeOf(baby)).key;
+    assert.notEqual(newKey, removedKey);
+    // The removed phone kept the old key: it gets no token and its old room is gone.
+    const removedAuth = sha256(`babyphone-room:${removedKey}`);
+    assert.equal((await post({ auth: removedAuth, role: 'parent', device: lostStore.device })).status, 410);
+    assert.equal((await new RoomServiceClient(LK_HTTP, LK_KEY, LK_SECRET).listRooms([roomName])).length, 0, 'the old room was closed');
+    // The new key is nowhere the removed phone can see: not in what it stored.
+    assert.ok(!JSON.stringify(await storeOf(lost)).includes(newKey));
+    await baby.waitForFunction(() => window.__babyphone.link.peers('parent').length === 1, null, { timeout: 20000 });
+    step('removed phone: told so, old key refused, old room closed, never sees the new key');
+
+    // The phone that was off comes back with the old key and is told to pair again.
+    const back = await (await browser.newContext({ permissions: ['microphone', 'camera'], locale: 'en-US' })).newPage();
+    await back.goto(BASE);
+    await back.evaluate(s => localStorage.setItem('babyphone.v1', JSON.stringify(s)), { ...sleeperStore, role: 'parent' });
+    await back.reload();
+    await back.click('#btn-start');
+    await back.waitForSelector('#screen-gone:not([hidden])', { timeout: 15000 });
+    assert.match(await back.textContent('#gone-title'), /new key/);
+    step('a phone that was off during the removal is told to pair again');
+
+    // ---- 5. Fake "all quiet" while the real baby station is gone ----
+    // (The family is in the room of the new key by now.)
+    const newRoom = `bp-${sha256(`babyphone-room-name:${sha256(`babyphone-room:${newKey}`)}`)}`;
+    const fakeBaby = await intruder(await mint('baby-intruder3', newRoom), serverUrl);
     await fakeBaby.evaluate(() => {
         const state = { l: 0.1, th: 0.5, open: false, gate: false, cam: false, call: null, sky: 'night', set: { mode: 'auto', sens: 0.5, camera: false, clock: { on: false }, light: 'glow', callBtn: true }, bat: null };
         let n = 1e9;
