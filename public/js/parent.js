@@ -1,0 +1,399 @@
+// Parent station: hears the baby when there is sound, shows the picture on demand, talks back,
+// alarms when the baby station goes silent on the wire, and wakes the parent from a power nap.
+import { Link, roleOf, keepAwake } from './link.js';
+import { unlockAudio, startAlarm, chime } from './sound.js';
+import { store } from './store.js';
+import { t, fmtTime } from './i18n.js';
+import { $, showScreen, openSheet, showPairSheet, raiseAlarm, clearAlarm, hasAlarm, toast } from './ui.js';
+
+const LOST_AFTER_MS = 15_000;     // no heartbeat for this long = alarm
+const TIMELINE_MS = 3 * 3600_000; // sound history shown
+// One good layer instead of simulcast: there is exactly one viewer, the baby station.
+const CALL_CAM = { facingMode: 'user', resolution: { width: 960, height: 540, frameRate: 24 } };
+const CALL_PUB = { simulcast: false, videoEncoding: { maxBitrate: 900_000, maxFramerate: 24 } };
+
+let link;
+let baby = null;                  // last state message from the baby station
+let lastBeat = 0;
+let everSeen = false;
+let linkDownSince = 0;
+let talking = false;
+let calling = false;
+let lowBatteryWarned = false;
+let episodes = [];                // [{ s, e }] sound periods, kept on this device for 12 h
+const prefs = { vibrate: true, notify: false, ...store.get('parentPrefs', {}) };
+
+export async function startParent(key) {
+    if (!Link.supported()) throw new Error('noE2EE');
+    unlockAudio();
+    episodes = store.get('episodes', []).filter(ep => (ep.e || Date.now()) > Date.now() - 12 * 3600_000);
+
+    link = new Link({ key, role: 'parent' });
+    link.on('status', onLinkStatus)
+        .on('connected', onConnected)
+        .on('data', onData)
+        .on('track', onTrack)
+        .on('muted', renderMedia)
+        .on('participants', renderMedia)
+        .on('playback', ok => { if (!ok) toast(t('tapToHear'), 5000); })
+        .on('encryption-error', () => toast(t('keyMismatch'), 8000));
+
+    showScreen('screen-parent');
+    keepAwake();
+    setupMediaSession();
+    wireParentUi(key);
+    render();
+    setInterval(watchdog, 1000);
+    setInterval(tickNap, 1000);
+    setInterval(renderTimeline, 30_000);
+    // Any tap releases audio that the browser held back.
+    window.addEventListener('pointerdown', () => {
+        unlockAudio();
+        if (link.room && !link.room.canPlaybackAudio) link.room.startAudio().catch(() => {});
+        document.querySelectorAll('audio.baby-audio').forEach(el => el.paused && el.play().catch(() => {}));
+    }, { passive: true });
+
+    await link.start();
+}
+
+// ---------- Connection ----------
+function onLinkStatus(status) {
+    if (status === 'connected') linkDownSince = 0;
+    else if (!linkDownSince) linkDownSince = Date.now();
+    render();
+}
+
+async function onConnected() {
+    // After a full reconnect our own tracks are gone: bring back what was on.
+    const lp = link.room.localParticipant;
+    if (talking || calling) await lp.setMicrophoneEnabled(true).catch(() => {});
+    if (calling) {
+        await lp.setCameraEnabled(true, CALL_CAM, CALL_PUB).catch(() => {});
+        sendCmd({ c: 'call', on: true });
+    }
+}
+
+function sendCmd(msg) { link.send('bp.cmd', msg); }
+function setBaby(patch) { sendCmd({ c: 'set', s: patch }); }
+
+function onData(topic, msg, participant) {
+    if (roleOf(participant) !== 'baby') return;
+    if (topic === 'bp.state') {
+        const wasOpen = baby?.gate;
+        baby = msg;
+        lastBeat = Date.now();
+        everSeen = true;
+        if (hasAlarm('lost')) clearAlarm('lost');
+        // Keep the history right even if an event message was missed.
+        if (msg.gate && !wasOpen && !openEpisode()) startEpisode();
+        if (!msg.gate && openEpisode()) endEpisode();
+        checkBattery();
+        render();
+    } else if (topic === 'bp.event') {
+        if (msg.e === 'noise') onNoise();
+        else if (msg.e === 'quiet') endEpisode();
+        else if (msg.e === 'call') onKidCall();
+    }
+}
+
+function watchdog() {
+    const now = Date.now();
+    const babyGone = everSeen && now - lastBeat > LOST_AFTER_MS;
+    const linkGone = linkDownSince && now - linkDownSince > LOST_AFTER_MS;
+    if ((babyGone || linkGone) && !hasAlarm('lost')) {
+        raiseAlarm('lost', {
+            title: t('alarmLostTitle'), text: t('alarmLostText'),
+            vibrate: true,
+            actions: [{ label: t('stop'), primary: true, run: () => { lastBeat = Date.now(); linkDownSince = linkDownSince && Date.now(); } }],
+        });
+    }
+    render();
+}
+
+// ---------- Sounds ----------
+function openEpisode() { const last = episodes[episodes.length - 1]; return last && !last.e ? last : null; }
+function startEpisode() { episodes.push({ s: Date.now(), e: 0 }); saveEpisodes(); }
+function endEpisode() { const ep = openEpisode(); if (ep) { ep.e = Date.now(); saveEpisodes(); } }
+function saveEpisodes() {
+    const cutoff = Date.now() - 12 * 3600_000;
+    episodes = episodes.filter(ep => (ep.e || Date.now()) > cutoff).slice(-500);
+    store.set('episodes', episodes);
+    renderTimeline();
+}
+
+function onNoise() {
+    if (!openEpisode()) startEpisode();
+    if (prefs.vibrate) navigator.vibrate?.([200, 100, 200]);
+    if (prefs.notify && document.visibilityState !== 'visible') notify(t('notifySound'));
+    const dot = $('#dim-dot');
+    dot.animate([{ transform: 'scale(1)' }, { transform: 'scale(3)' }, { transform: 'scale(1)' }], { duration: 900 });
+}
+
+async function notify(text) {
+    try {
+        const reg = await navigator.serviceWorker?.getRegistration();
+        if (reg) reg.showNotification(t('appName'), { body: text, tag: 'babyphone', renotify: true, silent: false });
+        else new Notification(t('appName'), { body: text });
+    } catch { /* not allowed */ }
+}
+
+function onKidCall() {
+    if (prefs.notify && document.visibilityState !== 'visible') notify(t('alarmCallTitle'));
+    raiseAlarm('call', {
+        title: t('alarmCallTitle'), text: t('alarmCallText'),
+        actions: [
+            { label: t('answerCall'), primary: true, run: () => setCall(true) },
+            { label: t('answerTalk'), run: () => setTalk(true) },
+            { label: t('dismiss') },
+        ],
+    });
+}
+
+function checkBattery() {
+    const b = baby?.bat;
+    if (!b) return;
+    if (b.c || b.l > 0.2) { lowBatteryWarned = false; return; }
+    if (b.l <= 0.15 && !lowBatteryWarned) {
+        lowBatteryWarned = true;
+        raiseAlarm('battery', {
+            title: t('alarmBatteryTitle'), text: t('alarmBatteryText', Math.round(b.l * 100)),
+            sound: false, actions: [{ label: t('ok'), primary: true }],
+        });
+        chime();
+        if (prefs.vibrate) navigator.vibrate?.([300, 100, 300]);
+    }
+}
+
+// ---------- Media ----------
+function onTrack(track, participant, subscribed) {
+    if (roleOf(participant) !== 'baby') return;
+    if (track.kind === 'audio') {
+        if (subscribed) {
+            const el = track.attach();
+            el.classList.add('baby-audio');
+            document.body.appendChild(el);
+        } else {
+            track.detach().forEach(el => el.remove());
+        }
+    }
+    renderMedia();
+}
+
+function babyParticipant() { return link?.peers('baby')[0]; }
+
+function renderMedia() {
+    const p = babyParticipant();
+    const cam = p?.getTrackPublication(LivekitClient.Track.Source.Camera);
+    const wrap = $('#baby-video-wrap');
+    if (cam?.track && !cam.isMuted) {
+        cam.track.attach($('#baby-video'));
+        wrap.hidden = false;
+    } else {
+        wrap.hidden = true;
+    }
+    const self = link?.room?.localParticipant.getTrackPublication(LivekitClient.Track.Source.Camera);
+    const selfEl = $('#self-video');
+    if (calling && self?.track) { self.track.attach(selfEl); selfEl.hidden = false; }
+    else selfEl.hidden = true;
+}
+
+async function setTalk(on) {
+    talking = on;
+    if (!link.connected) return render();
+    await link.room.localParticipant.setMicrophoneEnabled(on || calling).catch(e => toast(e.message));
+    render();
+}
+
+async function setCall(on) {
+    calling = on;
+    const lp = link.room?.localParticipant;
+    if (lp && link.connected) {
+        await lp.setMicrophoneEnabled(on || talking).catch(() => {});
+        await lp.setCameraEnabled(on, CALL_CAM, CALL_PUB).catch(e => toast(e.message));
+    }
+    sendCmd({ c: 'call', on });
+    renderMedia();
+    render();
+}
+
+// ---------- Rendering ----------
+function heroState() {
+    const lost = hasAlarm('lost') || (everSeen && Date.now() - lastBeat > LOST_AFTER_MS);
+    if (lost) return 'lost';
+    if (!baby || !everSeen) return 'waiting';
+    if (baby.set?.mode === 'live' || baby.call) return 'live';
+    if (baby.gate) return 'sound';
+    return 'quiet';
+}
+
+function render() {
+    const state = heroState();
+    const hero = $('#hero');
+    hero.dataset.state = state;
+    hero.style.setProperty('--lvl', baby && state !== 'lost' ? baby.l : 0);
+    const title = { waiting: t('stateWaiting'), quiet: t('stateQuiet'), sound: t('stateSound'), live: t('stateLive'), lost: t('stateLost') }[state];
+    $('#hero-title').textContent = calling ? t('callOn') : talking ? t('talkOn') : title;
+
+    let sub;
+    if (state === 'waiting') sub = t('stateWaitingSub');
+    else if (state === 'lost') sub = t('stateLostSub');
+    else {
+        const last = episodes[episodes.length - 1];
+        sub = last ? `${t('lastSound', fmtTime(new Date(last.e || last.s)))} · ${t('ago', Math.floor((Date.now() - (last.e || last.s)) / 60000))}` : t('noSoundYet');
+    }
+    $('#hero-sub').textContent = sub;
+
+    const chip = $('#link-chip');
+    const linkState = link?.status === 'connected' ? (everSeen && state !== 'lost' ? 'ok' : state === 'lost' ? 'lost' : 'connecting') : (linkDownSince ? 'lost' : 'connecting');
+    chip.dataset.state = linkState;
+    $('#link-text').textContent = linkState === 'ok' ? t('linkOk') : linkState === 'lost' ? t('linkLost') : link?.status === 'connected' ? t('linkWaiting') : t('linkConnecting');
+
+    const bat = baby?.bat;
+    const batEl = $('#baby-battery');
+    batEl.hidden = !bat || state === 'waiting';
+    if (bat) {
+        batEl.querySelector('span').textContent = `${Math.round(bat.l * 100)} %${bat.c ? ' ⚡' : ''}`;
+        batEl.classList.toggle('low', bat.l <= 0.2 && !bat.c);
+    }
+
+    const s = baby?.set;
+    const ready = !!s && state !== 'lost';
+    $('#act-live').setAttribute('aria-pressed', String(s?.mode === 'live'));
+    $('#act-cam').setAttribute('aria-pressed', String(!!s?.camera));
+    $('#act-talk').setAttribute('aria-pressed', String(talking));
+    $('#act-call').setAttribute('aria-pressed', String(calling));
+    ['#act-live', '#act-cam', '#act-talk', '#act-call'].forEach(id => { $(id).disabled = !ready && !(id === '#act-talk' && talking) && !(id === '#act-call' && calling); });
+
+    if (s) syncControls(s);
+
+    // Dim overlay
+    $('#dim-dot').style.background = `var(--${{ lost: 'rose', sound: 'sun', live: 'lilac', quiet: 'mint', waiting: 'text-3' }[state]})`;
+    $('#dim-dot').style.transform = `scale(${1 + (baby && state !== 'lost' ? baby.l : 0) * 1.5})`;
+    const napUntil = store.get('napUntil', 0);
+    $('#dim-text').textContent = napUntil ? fmtCountdown(napUntil - Date.now()) : t('dimHint');
+}
+
+// Fill the controls from what the baby station reports, without fighting the person editing them.
+function syncControls(s) {
+    const set = (sel, prop, value) => { const el = $(sel); if (document.activeElement !== el && el[prop] !== value) el[prop] = value; };
+    set('#clock-on', 'checked', !!s.clock?.on);
+    set('#clock-sleep', 'value', s.clock?.sleep || '19:00');
+    set('#clock-wake', 'value', s.clock?.wake || '06:30');
+    set('#light-glow', 'checked', s.light !== 'dark');
+    set('#call-btn', 'checked', s.callBtn !== false);
+    if (!sensDragging) set('#sens', 'value', String(s.sens ?? 0.5));
+    const nap = s.nap && s.nap > Date.now() ? s.nap : 0;
+    $('#kid-nap-state').textContent = nap ? t('kidNapUntil', fmtTime(new Date(nap))) : '';
+}
+
+function renderTimeline() {
+    const now = Date.now();
+    const start = now - TIMELINE_MS;
+    $('#tl-start').textContent = fmtTime(new Date(start));
+    const track = $('#tl-track');
+    track.replaceChildren(...episodes.filter(ep => (ep.e || now) > start).map(ep => {
+        // Anchored on the right, so a sound that is still going shows at "now".
+        const i = document.createElement('i');
+        const s = Math.max(ep.s, start);
+        const e = ep.e || now;
+        i.style.right = `${((now - e) / TIMELINE_MS) * 100}%`;
+        i.style.width = `${((e - s) / TIMELINE_MS) * 100}%`;
+        return i;
+    }));
+}
+
+// ---------- Power nap for the parent ----------
+function fmtCountdown(ms) {
+    const s = Math.max(0, Math.round(ms / 1000));
+    const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+    return (h ? `${h}:${String(m).padStart(2, '0')}` : String(m).padStart(2, '0')) + `:${String(sec).padStart(2, '0')}`;
+}
+
+function setNap(until) {
+    store.set('napUntil', until);
+    tickNap();
+}
+
+function tickNap() {
+    const until = store.get('napUntil', 0);
+    $('#nap-idle').hidden = !!until;
+    $('#nap-running').hidden = !until;
+    if (!until) return;
+    const left = until - Date.now();
+    $('#nap-countdown').textContent = fmtCountdown(left);
+    $('#nap-until').textContent = t('napUntil', fmtTime(new Date(until)));
+    if (left <= 0 && !hasAlarm('nap')) {
+        store.set('napUntil', 0);
+        if (prefs.notify && document.visibilityState !== 'visible') notify(t('alarmNapTitle'));
+        raiseAlarm('nap', {
+            title: t('alarmNapTitle'), text: t('alarmNapText'),
+            actions: [
+                { label: t('stop'), primary: true, run: () => setNap(0) },
+                { label: t('snooze'), run: () => setNap(Date.now() + 5 * 60_000) },
+            ],
+        });
+        tickNap();
+    }
+}
+
+// ---------- Lock screen controls (helps some phones keep audio going) ----------
+function setupMediaSession() {
+    if (!('mediaSession' in navigator)) return;
+    try {
+        navigator.mediaSession.metadata = new MediaMetadata({ title: t('roleParent'), artist: t('appName') });
+        navigator.mediaSession.playbackState = 'playing';
+    } catch { /* ignore */ }
+}
+
+// ---------- Wiring ----------
+let sensDragging = false;
+
+function wireParentUi(key) {
+    $('#act-live').addEventListener('click', () => setBaby({ mode: baby?.set?.mode === 'live' ? 'auto' : 'live' }));
+    $('#act-cam').addEventListener('click', () => setBaby({ camera: !baby?.set?.camera }));
+    $('#act-talk').addEventListener('click', () => setTalk(!talking));
+    $('#act-call').addEventListener('click', () => setCall(!calling));
+
+    $('#nap-chips').addEventListener('click', e => {
+        const min = Number(e.target.closest('[data-min]')?.dataset.min);
+        if (min) setNap(Date.now() + min * 60_000);
+    });
+    $('#nap-plus').addEventListener('click', () => setNap(store.get('napUntil', Date.now()) + 5 * 60_000));
+    $('#nap-cancel').addEventListener('click', () => setNap(0));
+
+    const sendClock = () => setBaby({ clock: { on: $('#clock-on').checked, sleep: $('#clock-sleep').value, wake: $('#clock-wake').value } });
+    ['#clock-on', '#clock-sleep', '#clock-wake'].forEach(id => $(id).addEventListener('change', sendClock));
+    $('#kid-nap-chips').addEventListener('click', e => {
+        const btn = e.target.closest('[data-min]');
+        if (!btn) return;
+        setBaby({ nap: Date.now() + Number(btn.dataset.min) * 60_000 });
+    });
+    $('#light-glow').addEventListener('change', e => setBaby({ light: e.target.checked ? 'glow' : 'dark' }));
+    $('#call-btn').addEventListener('change', e => setBaby({ callBtn: e.target.checked }));
+
+    const sens = $('#sens');
+    sens.addEventListener('pointerdown', () => { sensDragging = true; });
+    sens.addEventListener('change', () => { sensDragging = false; setBaby({ sens: Number(sens.value) }); });
+
+    $('#btn-dim').addEventListener('click', () => { $('#dim').hidden = false; });
+    $('#dim').addEventListener('click', () => { $('#dim').hidden = true; });
+
+    $('#btn-parent-menu').addEventListener('click', () => openSheet($('#parent-sheet')));
+    $('#opt-vibrate').checked = prefs.vibrate;
+    $('#opt-notify').checked = prefs.notify && window.Notification?.permission === 'granted';
+    $('#opt-vibrate').addEventListener('change', e => { prefs.vibrate = e.target.checked; store.set('parentPrefs', prefs); });
+    $('#opt-notify').addEventListener('change', async e => {
+        if (e.target.checked && window.Notification && Notification.permission !== 'granted') {
+            const p = await Notification.requestPermission();
+            if (p !== 'granted') e.target.checked = false;
+        }
+        prefs.notify = e.target.checked;
+        store.set('parentPrefs', prefs);
+    });
+    $('#btn-parent-add').addEventListener('click', () => showPairSheet(key));
+    $('#btn-parent-test').addEventListener('click', () => { const stop = startAlarm('lost'); setTimeout(stop, 2500); });
+    $('#btn-parent-stop').addEventListener('click', async () => { await link.stop(); location.reload(); });
+
+    renderTimeline();
+    tickNap();
+}

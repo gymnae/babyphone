@@ -1,0 +1,8 @@
+node_modules
+.git
+.github
+test
+docs
+screenshots
+*.md
+!README.md

@@ -1,0 +1,56 @@
+# Runs the end-to-end test: a baby station and a parent station in headless Chromium,
+# talking through a LiveKit dev server, with a cry-like fake microphone.
+name: Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Syntax check
+        run: for f in server.js public/js/*.js public/sw.js test/*.mjs; do node --check "$f"; done
+
+      - name: Install Chromium
+        run: npx playwright-core install --with-deps chromium
+
+      - name: Start LiveKit (dev mode)
+        run: docker run -d --name livekit --network host livekit/livekit-server --dev --bind 0.0.0.0
+
+      - name: Start the app
+        run: |
+          PORT=3000 LIVEKIT_URL=ws://127.0.0.1:7880 node server.js > server.log 2>&1 &
+          for i in $(seq 30); do curl -sf localhost:3000/healthz && curl -sf localhost:7880 && exit 0; sleep 1; done
+          exit 1
+
+      - name: End-to-end test
+        run: SCREENSHOTS=screenshots npm test
+        env:
+          BASE: http://localhost:3000
+
+      - name: Logs and screenshots
+        if: always()
+        run: |
+          mkdir -p screenshots
+          cp server.log screenshots/ || true
+          docker logs livekit > screenshots/livekit.log 2>&1 || true
+
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: e2e-screenshots
+          path: screenshots/

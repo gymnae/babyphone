@@ -1,0 +1,328 @@
+// Baby station: listens, sends sound only when it is loud (or when a parent asks), shows the
+// wake-up sky, plays the parents' voice and face, and lets the child "call" with the heart.
+import { Link, roleOf, keepAwake } from './link.js';
+import { NoiseGate, unlockAudio, chime } from './sound.js';
+import { skyPhase } from './sky.js';
+import { store } from './store.js';
+import { t } from './i18n.js';
+import { $, showScreen, openSheet, showPairSheet, toast } from './ui.js';
+
+const DEFAULTS = {
+    mode: 'auto',          // auto: voice activated | live: always sending
+    sens: 0.5,
+    camera: false,
+    facing: 'user',        // the screen faces the bed, so the front camera does too
+    clock: { on: false, sleep: '19:00', wake: '06:30' },
+    nap: 0,                // timestamp: sun at this time (a nap), 0 = none
+    light: 'glow',         // glow | dark
+    callBtn: true,
+};
+
+let link, gate, rawMic, micPub, settings, battery = null;
+let callFrom = null;       // identity of the parent in a video call with us
+let ringingUntil = 0;
+const audioEls = new Map();
+
+function saveSettings() { store.set('babySettings', settings); }
+
+function mergeSettings(patch) {
+    const s = { ...settings };
+    if (patch.mode === 'auto' || patch.mode === 'live') s.mode = patch.mode;
+    if (typeof patch.sens === 'number') s.sens = Math.min(1, Math.max(0, patch.sens));
+    if (typeof patch.camera === 'boolean') s.camera = patch.camera;
+    if (patch.facing === 'user' || patch.facing === 'environment') s.facing = patch.facing;
+    if (patch.clock && typeof patch.clock === 'object') {
+        const hhmm = v => (/^\d{2}:\d{2}$/.test(v) ? v : undefined);
+        s.clock = {
+            on: typeof patch.clock.on === 'boolean' ? patch.clock.on : s.clock.on,
+            sleep: hhmm(patch.clock.sleep) ?? s.clock.sleep,
+            wake: hhmm(patch.clock.wake) ?? s.clock.wake,
+        };
+    }
+    if (typeof patch.nap === 'number' && patch.nap >= 0) s.nap = patch.nap;
+    if (patch.light === 'glow' || patch.light === 'dark') s.light = patch.light;
+    if (typeof patch.callBtn === 'boolean') s.callBtn = patch.callBtn;
+    return s;
+}
+
+export async function startBaby(key) {
+    settings = { ...DEFAULTS, ...store.get('babySettings', {}) };
+    settings.clock = { ...DEFAULTS.clock, ...settings.clock };
+
+    if (!Link.supported()) throw new Error('noE2EE');
+    unlockAudio();
+    await acquireMic();
+
+    link = new Link({ key, role: 'baby' });
+    link.on('connected', onConnected)
+        .on('status', renderStatus)
+        .on('data', onData)
+        .on('track', onTrack)
+        .on('muted', updateParentMedia)
+        .on('participants', onParticipants)
+        .on('encryption-error', () => toast(t('keyMismatch'), 8000));
+
+    showScreen('screen-baby');
+    keepAwake();
+    navigator.getBattery?.().then(b => { battery = b; }).catch(() => {});
+    wireBabyUi(key);
+    renderSky();
+    setInterval(renderSky, 15_000);
+    setInterval(sendState, 500);
+
+    // For debugging in the browser console.
+    window.__babyphone = { get gate() { return gate; }, get link() { return link; }, get settings() { return settings; } };
+    await link.start();
+}
+
+// ---------- Microphone and the noise gate ----------
+async function acquireMic() {
+    try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+            audio: { echoCancellation: true, noiseSuppression: false, autoGainControl: false },
+        });
+        rawMic = stream.getAudioTracks()[0];
+    } catch (e) {
+        throw new Error('needMic');
+    }
+    gate?.stop();
+    gate = new NoiseGate(rawMic, {
+        onOpen: () => { applyGate(); if (settings.mode === 'auto') link?.send('bp.event', { e: 'noise' }); },
+        onClose: () => { applyGate(); if (settings.mode === 'auto') link?.send('bp.event', { e: 'quiet' }); },
+    });
+    gate.sensitivity = settings.sens;
+    // The system can take the microphone away (a phone call): get it back.
+    rawMic.addEventListener('ended', async () => {
+        try {
+            await acquireMic();
+            if (micPub?.track) await link.room.localParticipant.unpublishTrack(micPub.track, true);
+            micPub = null;
+            if (link.connected) await publishMic();
+        } catch (e) { console.warn('mic lost', e); }
+    });
+}
+
+async function publishMic() {
+    const lp = link.room.localParticipant;
+    if (micPub && lp.trackPublications.has(micPub.trackSid)) return;
+    // Publish a copy: muting it must not silence what the noise gate listens to.
+    micPub = await lp.publishTrack(rawMic.clone(), {
+        source: LivekitClient.Track.Source.Microphone, name: 'baby-mic', dtx: true, red: true,
+    });
+    await applyGate();
+}
+
+function parentTalking() {
+    return link.peers('parent').some(p => {
+        const pub = p.getTrackPublication(LivekitClient.Track.Source.Microphone);
+        return pub && pub.isSubscribed && !pub.isMuted;
+    });
+}
+
+/** Sends sound only when needed. When muted, no audio leaves the device. */
+function shouldSend() {
+    return settings.mode === 'live' || gate?.open || !!callFrom || parentTalking();
+}
+
+async function applyGate() {
+    const track = micPub?.track;
+    if (!track) return;
+    const want = shouldSend();
+    try {
+        if (want && track.isMuted) await track.unmute();
+        else if (!want && !track.isMuted) await track.mute();
+    } catch (e) { console.warn(e); }
+}
+
+// ---------- Camera ----------
+async function applyCamera() {
+    if (!link?.connected) return;
+    const lp = link.room.localParticipant;
+    const want = settings.camera || !!callFrom;
+    try {
+        await lp.setCameraEnabled(want,
+            { facingMode: settings.facing, resolution: LivekitClient.VideoPresets.h540.resolution },
+            { simulcast: false, videoEncoding: { maxBitrate: 700_000, maxFramerate: 15 } });
+    } catch (e) { console.warn('camera', e); }
+    const camPub = lp.getTrackPublication(LivekitClient.Track.Source.Camera);
+    const preview = $('#baby-preview');
+    if (want && camPub?.track) { camPub.track.attach(preview); preview.hidden = false; }
+    else preview.hidden = true;
+}
+
+async function flipCamera() {
+    settings.facing = settings.facing === 'user' ? 'environment' : 'user';
+    saveSettings();
+    const pub = link?.room?.localParticipant.getTrackPublication(LivekitClient.Track.Source.Camera);
+    if (pub?.track) await pub.track.restartTrack({ facingMode: settings.facing }).catch(() => {});
+}
+
+// ---------- Connection events ----------
+async function onConnected() {
+    try { await publishMic(); } catch (e) { console.warn('publish mic', e); }
+    await applyCamera();
+    sendState();
+}
+
+function onParticipants() {
+    if (callFrom && !link.peers('parent').some(p => p.identity === callFrom)) endCall();
+    updateParentMedia();
+}
+
+function onData(topic, msg, participant) {
+    if (topic !== 'bp.cmd' || roleOf(participant) !== 'parent') return;
+    if (msg.c === 'set' && msg.s) {
+        const before = settings;
+        settings = mergeSettings(msg.s);
+        saveSettings();
+        if (gate) gate.sensitivity = settings.sens;
+        applyGate();
+        if (before.camera !== settings.camera) applyCamera();
+        if (before.facing !== settings.facing) flipCamera();
+        renderSky();
+        sendState();
+    } else if (msg.c === 'call') {
+        if (msg.on) { callFrom = participant.identity; stopRinging(); }
+        else if (participant.identity === callFrom) callFrom = null;
+        applyGate();
+        applyCamera();
+        updateParentMedia();
+    }
+}
+
+function endCall() {
+    callFrom = null;
+    applyGate();
+    applyCamera();
+    updateParentMedia();
+}
+
+// Parents' voice through a plain media element; their face only during a video call.
+function onTrack(track, participant, subscribed) {
+    if (roleOf(participant) !== 'parent') return;
+    if (track.kind === 'audio') {
+        if (subscribed) {
+            const el = track.attach();
+            el.volume = 1;
+            document.body.appendChild(el);
+            audioEls.set(track.sid, el);
+        } else {
+            track.detach().forEach(el => el.remove());
+            audioEls.delete(track.sid);
+        }
+    }
+    updateParentMedia();
+}
+
+function updateParentMedia() {
+    if (!link?.room) return;
+    applyGate();
+    const talking = parentTalking();
+    if (talking) stopRinging();
+    const caller = callFrom && link.peers('parent').find(p => p.identity === callFrom);
+    const camPub = caller?.getTrackPublication(LivekitClient.Track.Source.Camera);
+    const video = $('#baby-call-video');
+    if (caller && camPub?.track && !camPub.isMuted) {
+        camPub.track.attach(video);
+        $('#baby-call').hidden = false;
+    } else {
+        $('#baby-call').hidden = true;
+    }
+    $('#talk-waves').hidden = !talking || !$('#baby-call').hidden;
+}
+
+// ---------- State to the parents, twice a second ----------
+function sendState() {
+    if (!link?.connected) return;
+    const camPub = link.room.localParticipant.getTrackPublication(LivekitClient.Track.Source.Camera);
+    link.send('bp.state', {
+        l: +(gate?.takePeak() ?? 0).toFixed(3),
+        th: +(gate?.thresholdLevel ?? 0).toFixed(3),
+        open: !!micPub?.track && !micPub.track.isMuted,
+        gate: !!gate?.open,
+        cam: !!camPub?.track && !camPub.isMuted,
+        call: callFrom,
+        sky: skyPhase(settings),
+        set: settings,
+        bat: battery ? { l: battery.level, c: battery.charging } : null,
+    }, { reliable: false });
+}
+
+// ---------- The child's screen ----------
+function renderSky() {
+    const sky = $('#sky');
+    const phase = skyPhase(settings);
+    if (settings.nap && Date.now() > settings.nap + 60 * 60_000) { settings.nap = 0; saveSettings(); }
+    sky.dataset.phase = phase;
+    sky.dataset.light = settings.light;
+    $('#sky-greeting').textContent = phase === 'wake' ? t('greetWake') : '';
+    $('#kid-call').hidden = !settings.callBtn;
+}
+
+function renderStatus(status) {
+    $('#baby-offline').hidden = status === 'connected';
+}
+
+function stopRinging() {
+    ringingUntil = 0;
+    $('#kid-call').classList.remove('ringing');
+}
+
+function wireBabyUi(key) {
+    const kid = $('#kid-call');
+    kid.addEventListener('click', () => {
+        if (Date.now() < ringingUntil) return;
+        ringingUntil = Date.now() + 30_000;
+        kid.classList.add('ringing');
+        chime();
+        link.send('bp.event', { e: 'call' });
+        setTimeout(() => { if (Date.now() >= ringingUntil) stopRinging(); }, 30_000);
+    });
+
+    // Hold the lock for 2 seconds to open the settings: little hands tap, they rarely hold.
+    const lock = $('#hold-lock');
+    let holdTimer = null;
+    const cancel = () => { clearTimeout(holdTimer); lock.classList.remove('holding'); };
+    lock.addEventListener('pointerdown', e => {
+        e.preventDefault();
+        lock.classList.add('holding');
+        holdTimer = setTimeout(() => { cancel(); openBabySheet(); }, 2000);
+    });
+    ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev => lock.addEventListener(ev, cancel));
+    lock.addEventListener('contextmenu', e => e.preventDefault());
+    // Keyboard users: Enter opens directly.
+    lock.addEventListener('keydown', e => { if (e.key === 'Enter') openBabySheet(); });
+
+    $('#btn-baby-add').addEventListener('click', () => showPairSheet(key));
+    $('#btn-baby-flip').addEventListener('click', flipCamera);
+    $('#btn-baby-stop').addEventListener('click', async () => {
+        await link.stop();
+        location.reload();
+    });
+}
+
+let factsTimer = null;
+function openBabySheet() {
+    const sheet = $('#baby-sheet');
+    const render = () => {
+        const parents = link.peers('parent').length;
+        const items = [
+            [link.connected ? 'ok' : 'warn', link.connected ? t('factConnected') : t('factConnecting')],
+            [parents ? 'ok' : 'warn', parents ? t('factParents', parents) : t('factNoParents')],
+            ['', t('factMic', !!micPub?.track && !micPub.track.isMuted)],
+            ['', t('factCam', settings.camera || !!callFrom)],
+        ];
+        $('#baby-facts').replaceChildren(...items.map(([cls, text]) => {
+            const li = document.createElement('li');
+            li.className = cls;
+            li.innerHTML = '<span class="dot"></span>';
+            li.append(text);
+            return li;
+        }));
+    };
+    render();
+    clearInterval(factsTimer);
+    factsTimer = setInterval(render, 1000);
+    sheet.addEventListener('close', () => clearInterval(factsTimer), { once: true });
+    openSheet(sheet);
+}

@@ -1,0 +1,297 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1d1b33">
+<meta name="color-scheme" content="dark">
+<title>Babyphone</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="stylesheet" href="/css/app.css">
+<script src="/vendor/livekit-client.umd.js" defer></script>
+<script type="module" src="/js/app.js"></script>
+</head>
+<body>
+
+<!-- Icons: rounded 24px line icons -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="i-ear" viewBox="0 0 24 24"><path d="M7 9a5 5 0 0 1 10 0c0 3-3 4-3 7a3 3 0 0 1-5.5 1.6"/><path d="M10 9.5a2 2 0 0 1 4 0c0 1.2-1 1.6-1.6 2.3"/></symbol>
+    <symbol id="i-cam" viewBox="0 0 24 24"><rect x="3" y="6.5" width="13" height="11" rx="3"/><path d="m16 10.5 4.2-2.4a.5.5 0 0 1 .8.4v7a.5.5 0 0 1-.8.4L16 13.5"/></symbol>
+    <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></symbol>
+    <symbol id="i-call" viewBox="0 0 24 24"><path d="M6.6 3.5h2.2l1.6 4-2 1.4a11 11 0 0 0 5.7 5.7l1.4-2 4 1.6v2.2a2 2 0 0 1-2.2 2A16 16 0 0 1 4.6 5.7a2 2 0 0 1 2-2.2Z"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5Z"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></symbol>
+    <symbol id="i-alarm" viewBox="0 0 24 24"><circle cx="12" cy="13" r="7.5"/><path d="M12 9.5V13l2.5 1.5M3.5 6 6.5 3.5M20.5 6l-3-2.5"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="3"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+    <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2.8v2.4M12 18.8v2.4M21.2 12h-2.4M5.2 12H2.8M18.5 5.5l-1.7 1.7M7.2 16.8l-1.7 1.7M18.5 18.5l-1.7-1.7M7.2 7.2 5.5 5.5"/></symbol>
+    <symbol id="i-heart" viewBox="0 0 24 24"><path d="M12 20s-7.5-4.4-7.5-10A4.3 4.3 0 0 1 12 7.3 4.3 4.3 0 0 1 19.5 10c0 5.6-7.5 10-7.5 10Z"/></symbol>
+    <symbol id="i-battery" viewBox="0 0 24 24"><rect x="2.5" y="7" width="17" height="10" rx="2.5"/><path d="M22 10.5v3"/></symbol>
+    <symbol id="i-dim" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 9 9 7 7 0 0 1-9-9Z"/></symbol>
+    <symbol id="i-baby" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M9 11h.01M15 11h.01M9.5 15a3.5 3.5 0 0 0 5 0M12 3.5c-1.5 0-2 1.5-1 2.5"/></symbol>
+    <symbol id="i-parent" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4.5 20.5a7.5 7.5 0 0 1 15 0"/></symbol>
+  </defs>
+</svg>
+
+<!-- ============ Setup: first start ============ -->
+<main id="screen-setup" class="screen setup" hidden>
+  <div class="setup-card">
+    <div class="logo" aria-hidden="true">
+      <svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="30" class="logo-sky"/><path class="logo-moon" d="M42 38a14 14 0 1 1-14-18 11 11 0 0 0 14 18Z"/><circle class="logo-star" cx="44" cy="18" r="2"/><circle class="logo-star" cx="50" cy="28" r="1.4"/></svg>
+    </div>
+    <h1 data-i18n="appName">Babyphone</h1>
+    <p class="lead" data-i18n="setupLead">Two phones, one link. Private, encrypted end to end, no account.</p>
+
+    <div id="setup-new">
+      <button class="btn btn-primary btn-big" id="btn-create" data-i18n="setupCreate">Set up a new babyphone</button>
+      <p class="hint" data-i18n="setupJoinHint">Already set up on another phone? Open its "Add device" code and scan it with this phone's camera.</p>
+      <details class="manual">
+        <summary data-i18n="setupManual">Paste a pairing link instead</summary>
+        <form id="form-paste" class="row">
+          <label class="sr-only" for="paste-link" data-i18n="setupManual">Paste a pairing link</label>
+          <input id="paste-link" type="url" inputmode="url" autocomplete="off" placeholder="https://…/#pair=…">
+          <button class="btn" type="submit" data-i18n="ok">OK</button>
+        </form>
+      </details>
+    </div>
+  </div>
+</main>
+
+<!-- ============ Role: which device is this? ============ -->
+<main id="screen-role" class="screen setup" hidden>
+  <div class="setup-card">
+    <h1 data-i18n="roleTitle">What is this phone for?</h1>
+    <div class="role-grid">
+      <button class="role" id="btn-role-baby">
+        <span class="role-art role-art-baby" aria-hidden="true"><svg><use href="#i-moon"/></svg></span>
+        <strong data-i18n="roleBaby">Baby station</strong>
+        <span data-i18n="roleBabyHint">Stays next to your child, plugged in</span>
+      </button>
+      <button class="role" id="btn-role-parent">
+        <span class="role-art role-art-parent" aria-hidden="true"><svg><use href="#i-ear"/></svg></span>
+        <strong data-i18n="roleParent">Parent station</strong>
+        <span data-i18n="roleParentHint">Comes with you and alerts you</span>
+      </button>
+    </div>
+    <button class="btn btn-quiet" id="btn-role-unpair" data-i18n="unpair">Forget this babyphone</button>
+  </div>
+</main>
+
+<!-- ============ Start gate (one tap, so audio may play) ============ -->
+<main id="screen-start" class="screen setup" hidden>
+  <div class="setup-card">
+    <div class="logo" aria-hidden="true">
+      <svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="30" class="logo-sky"/><path class="logo-moon" d="M42 38a14 14 0 1 1-14-18 11 11 0 0 0 14 18Z"/><circle class="logo-star" cx="44" cy="18" r="2"/><circle class="logo-star" cx="50" cy="28" r="1.4"/></svg>
+    </div>
+    <h1 id="start-title"></h1>
+    <p class="lead" id="start-lead"></p>
+    <button class="btn btn-primary btn-big" id="btn-start"></button>
+    <p class="error" id="start-error" role="alert" hidden></p>
+    <div class="row center">
+      <button class="btn btn-quiet" id="btn-start-switch" data-i18n="switchRole">Change role</button>
+      <button class="btn btn-quiet" id="btn-start-add" data-i18n="addDevice">Add a device</button>
+    </div>
+  </div>
+</main>
+
+<!-- ============ Baby station: the child's screen ============ -->
+<main id="screen-baby" class="screen baby" hidden>
+  <div id="sky" class="sky" data-phase="night" data-light="glow">
+    <svg class="sky-art" viewBox="0 0 400 800" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+      <g class="stars">
+        <circle cx="60" cy="120" r="3"/><circle cx="140" cy="70" r="2"/><circle cx="330" cy="150" r="3"/>
+        <circle cx="260" cy="60" r="2.2"/><circle cx="90" cy="260" r="2"/><circle cx="350" cy="300" r="2.4"/>
+        <circle cx="200" cy="180" r="1.8"/><circle cx="30" cy="380" r="2"/><circle cx="310" cy="420" r="1.6"/>
+        <circle cx="170" cy="350" r="1.4"/><circle cx="380" cy="230" r="1.6"/><circle cx="120" cy="450" r="1.8"/>
+      </g>
+      <g class="clouds">
+        <path d="M40 300a26 26 0 0 1 48-12 20 20 0 0 1 34 14 16 16 0 0 1-2 32H52a20 20 0 0 1-12-34Z"/>
+        <path d="M250 200a22 22 0 0 1 40-10 17 17 0 0 1 30 12 14 14 0 0 1-2 28h-58a17 17 0 0 1-10-30Z"/>
+      </g>
+      <g class="moon">
+        <circle cx="200" cy="330" r="120" class="moon-glow"/>
+        <circle cx="200" cy="330" r="82" class="moon-body"/>
+        <circle cx="238" cy="292" r="10" class="crater"/><circle cx="160" cy="290" r="6" class="crater"/><circle cx="240" cy="372" r="7" class="crater"/>
+        <path class="face" d="M164 330q12 10 24 0M212 330q12 10 24 0M188 356q12 9 24 0"/>
+        <circle class="cheek" cx="160" cy="352" r="9"/><circle class="cheek" cx="240" cy="352" r="9"/>
+      </g>
+      <g class="sun">
+        <g class="rays"><path d="M200 196v-30M200 464v30M66 330H36M334 330h30M105 235l-21-21M295 425l21 21M105 425l-21 21M295 235l21-21"/></g>
+        <circle cx="200" cy="330" r="88" class="sun-body"/>
+        <circle class="eye" cx="170" cy="318" r="8"/><circle class="eye" cx="230" cy="318" r="8"/>
+        <path class="face" d="M164 352q36 30 72 0"/>
+        <circle class="cheek" cx="150" cy="345" r="10"/><circle class="cheek" cx="250" cy="345" r="10"/>
+      </g>
+      <path class="hill hill-back" d="M-20 640q120-90 240-30t220-10V820H-20Z"/>
+      <path class="hill hill-front" d="M-20 700q100-60 210-20t230 0V820H-20Z"/>
+    </svg>
+    <p class="sky-greeting" id="sky-greeting" aria-live="polite"></p>
+  </div>
+
+  <!-- Parent's face during a video call -->
+  <div class="baby-call" id="baby-call" hidden>
+    <video id="baby-call-video" playsinline autoplay muted></video>
+  </div>
+  <div class="talk-waves" id="talk-waves" hidden aria-hidden="true"><span></span><span></span><span></span></div>
+
+  <button class="kid-call" id="kid-call" aria-label="Call mum or dad">
+    <svg><use href="#i-heart"/></svg>
+  </button>
+
+  <!-- Parent lock: hold to open, so little hands do not end the babyphone -->
+  <button class="hold-lock" id="hold-lock" aria-label="Hold to open settings">
+    <svg class="hold-ring" viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="24" r="21"/></svg>
+    <svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>
+  </button>
+  <div class="baby-offline" id="baby-offline" hidden><span class="dot"></span><span data-i18n="offline">Offline</span></div>
+
+  <dialog class="sheet" id="baby-sheet">
+    <div class="sheet-head">
+      <h2 data-i18n="babySettings">Baby station</h2>
+      <button class="icon-btn" data-close aria-label="Close"><svg><use href="#i-x"/></svg></button>
+    </div>
+    <ul class="facts" id="baby-facts"></ul>
+    <video id="baby-preview" class="preview" playsinline autoplay muted hidden></video>
+    <div class="row wrap">
+      <button class="btn" id="btn-baby-add" data-i18n="addDevice">Add a device</button>
+      <button class="btn" id="btn-baby-flip" data-i18n="flipCamera">Switch camera</button>
+    </div>
+    <p class="hint" data-i18n="babyTips">Plug this phone in, place it at least 1 m from your child, screen facing the bed. Turn on Do Not Disturb so calls do not interrupt.</p>
+    <button class="btn btn-danger" id="btn-baby-stop" data-i18n="stopBaby">Stop babyphone</button>
+  </dialog>
+</main>
+
+<!-- ============ Parent station ============ -->
+<main id="screen-parent" class="screen parent" hidden>
+  <header class="p-head">
+    <span class="link-chip" id="link-chip" data-state="connecting"><span class="dot"></span><span id="link-text"></span></span>
+    <span class="chip" id="baby-battery" hidden><svg class="icon"><use href="#i-battery"/></svg><span></span></span>
+    <span class="chip e2ee" title="End-to-end encrypted"><svg class="icon"><use href="#i-lock"/></svg></span>
+    <span class="grow"></span>
+    <button class="icon-btn" id="btn-dim" aria-label="Dim screen"><svg><use href="#i-dim"/></svg></button>
+    <button class="icon-btn" id="btn-parent-menu" aria-label="Settings"><svg><use href="#i-gear"/></svg></button>
+  </header>
+
+  <section class="hero" id="hero" data-state="waiting">
+    <div class="video-wrap" id="baby-video-wrap" hidden>
+      <video id="baby-video" playsinline autoplay muted></video>
+      <video id="self-video" class="self-pip" playsinline autoplay muted hidden></video>
+    </div>
+    <div class="orb" id="orb" aria-hidden="true">
+      <div class="orb-ring" id="orb-ring"></div>
+      <div class="orb-core"><svg><use href="#i-baby"/></svg></div>
+    </div>
+    <h1 class="hero-title" id="hero-title" aria-live="polite"></h1>
+    <p class="hero-sub" id="hero-sub"></p>
+    <div class="timeline" id="timeline" aria-hidden="true"><div class="tl-track" id="tl-track"></div><div class="tl-labels"><span id="tl-start"></span><span data-i18n="now">now</span></div></div>
+  </section>
+
+  <nav class="actions" aria-label="Controls">
+    <button class="act" id="act-live" aria-pressed="false"><svg><use href="#i-ear"/></svg><span data-i18n="actLive">Listen live</span></button>
+    <button class="act" id="act-cam" aria-pressed="false"><svg><use href="#i-cam"/></svg><span data-i18n="actCam">Picture</span></button>
+    <button class="act" id="act-talk" aria-pressed="false"><svg><use href="#i-mic"/></svg><span data-i18n="actTalk">Talk</span></button>
+    <button class="act" id="act-call" aria-pressed="false"><svg><use href="#i-call"/></svg><span data-i18n="actCall">Video call</span></button>
+  </nav>
+
+  <section class="card" id="nap-card">
+    <div class="card-head"><svg class="icon"><use href="#i-alarm"/></svg><h2 data-i18n="napTitle">Power nap for you</h2></div>
+    <div id="nap-idle">
+      <p class="hint" data-i18n="napHint">An alarm on this phone, so a short rest does not turn into a long one. Your baby's sounds still come through.</p>
+      <div class="chips" id="nap-chips">
+        <button class="pill" data-min="10">10 min</button>
+        <button class="pill" data-min="20">20 min</button>
+        <button class="pill" data-min="30">30 min</button>
+        <button class="pill" data-min="45">45 min</button>
+        <button class="pill" data-min="60">1 h</button>
+      </div>
+    </div>
+    <div id="nap-running" hidden>
+      <p class="countdown" id="nap-countdown">00:00</p>
+      <p class="hint" id="nap-until"></p>
+      <div class="row">
+        <button class="btn" id="nap-plus" data-i18n="plus5">+5 min</button>
+        <button class="btn btn-quiet" id="nap-cancel" data-i18n="cancel">Cancel</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="card" id="clock-card">
+    <div class="card-head"><svg class="icon"><use href="#i-sun"/></svg><h2 data-i18n="clockTitle">Wake-up clock for your child</h2></div>
+    <p class="hint" data-i18n="clockHint">The baby station shows a moon while it is sleep time and a sun when it is OK to get up.</p>
+    <label class="switch-row"><span data-i18n="clockOn">Night schedule</span><input type="checkbox" id="clock-on" role="switch"></label>
+    <div class="time-row">
+      <label><span data-i18n="clockSleep">Moon from</span><input type="time" id="clock-sleep" value="19:00"></label>
+      <label><span data-i18n="clockWake">Sun at</span><input type="time" id="clock-wake" value="06:30"></label>
+    </div>
+    <div class="sub-head" data-i18n="napKid">Nap now, sun in…</div>
+    <div class="chips" id="kid-nap-chips">
+      <button class="pill" data-min="30">30 min</button>
+      <button class="pill" data-min="60">1 h</button>
+      <button class="pill" data-min="90">1½ h</button>
+      <button class="pill" data-min="120">2 h</button>
+      <button class="pill pill-quiet" data-min="0" id="kid-nap-clear" data-i18n="napEnd">Sun now</button>
+    </div>
+    <p class="hint" id="kid-nap-state"></p>
+    <label class="switch-row"><span data-i18n="lightSoft">Soft night light</span><input type="checkbox" id="light-glow" role="switch" checked></label>
+    <label class="switch-row"><span data-i18n="callBtn">Show "call me" heart for the child</span><input type="checkbox" id="call-btn" role="switch" checked></label>
+  </section>
+
+  <section class="card">
+    <div class="card-head"><svg class="icon"><use href="#i-ear"/></svg><h2 data-i18n="sensTitle">Sound sensitivity</h2></div>
+    <input type="range" id="sens" min="0" max="1" step="0.05" value="0.5" aria-describedby="sens-hint">
+    <div class="range-labels"><span data-i18n="sensLow">Only crying</span><span data-i18n="sensHigh">Every rustle</span></div>
+    <p class="hint" id="sens-hint" data-i18n="sensHint">The baby station only sends sound when it is louder than this. In between, nothing leaves the room.</p>
+  </section>
+
+  <p class="hint keep-open" data-i18n="keepOpen">Keep this page open and the phone on the charger. Phone browsers may pause pages in the background, so a locked screen can delay alerts. Use the moon button to dim instead.</p>
+
+  <dialog class="sheet" id="parent-sheet">
+    <div class="sheet-head">
+      <h2 data-i18n="settings">Settings</h2>
+      <button class="icon-btn" data-close aria-label="Close"><svg><use href="#i-x"/></svg></button>
+    </div>
+    <label class="switch-row"><span data-i18n="vibrate">Vibrate on sound</span><input type="checkbox" id="opt-vibrate" role="switch" checked></label>
+    <label class="switch-row"><span data-i18n="notify">Notifications</span><input type="checkbox" id="opt-notify" role="switch"></label>
+    <div class="row wrap">
+      <button class="btn" id="btn-parent-add" data-i18n="addDevice">Add a device</button>
+      <button class="btn" id="btn-parent-test" data-i18n="testAlarm">Test alarm sound</button>
+    </div>
+    <button class="btn btn-danger" id="btn-parent-stop" data-i18n="stopParent">Stop listening</button>
+  </dialog>
+
+  <div class="dim" id="dim" hidden>
+    <div class="dim-dot" id="dim-dot"></div>
+    <p class="dim-text" id="dim-text"></p>
+  </div>
+</main>
+
+<!-- ============ Shared overlays ============ -->
+<dialog class="sheet" id="pair-sheet">
+  <div class="sheet-head">
+    <h2 data-i18n="addDevice">Add a device</h2>
+    <button class="icon-btn" data-close aria-label="Close"><svg><use href="#i-x"/></svg></button>
+  </div>
+  <p class="hint" data-i18n="pairHint">Scan with the camera of the other phone. Anyone with this code can listen in, so only show it to people you trust.</p>
+  <div class="qr" id="pair-qr"></div>
+  <button class="btn" id="btn-pair-copy" data-i18n="copyLink">Copy link</button>
+</dialog>
+
+<div class="alarm" id="alarm" hidden role="alertdialog" aria-labelledby="alarm-title">
+  <div class="alarm-card">
+    <div class="alarm-icon" id="alarm-icon"><svg><use href="#i-alarm"/></svg></div>
+    <h2 id="alarm-title"></h2>
+    <p id="alarm-text"></p>
+    <div class="row center wrap" id="alarm-actions"></div>
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status" hidden></div>
+
+</body>
+</html>

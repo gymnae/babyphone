@@ -1,0 +1,30 @@
+{
+  "name": "babyphone",
+  "version": "0.1.0",
+  "description": "Private, self-hosted babyphone on LiveKit: voice-activated one-way audio, video on demand, two-way talk, wake-up clock",
+  "main": "server.js",
+  "type": "module",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "test": "node test/e2e.mjs"
+  },
+  "dependencies": {
+    "compression": "^1.8.1",
+    "express": "^4.21.2",
+    "livekit-client": "^2.23.0",
+    "livekit-server-sdk": "^2.19.2"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "license": "AGPL-3.0-or-later",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/gymnae/babyphone.git"
+  },
+  "private": true,
+  "devDependencies": {
+    "playwright-core": "^1.65.1"
+  }
+}
