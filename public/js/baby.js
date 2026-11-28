@@ -1,6 +1,6 @@
 // Baby station: listens, sends sound only when it is loud (or when a parent asks), shows the
 // wake-up sky, plays the parents' voice and face, and lets the child "call" with the heart.
-import { Link, roleOf, keepAwake } from './link.js';
+import { Link, keepAwake } from './link.js';
 import { NoiseGate, unlockAudio, chime } from './sound.js';
 import { skyPhase } from './sky.js';
 import { store } from './store.js';
@@ -60,7 +60,9 @@ export async function startBaby(key) {
         .on('track', onTrack)
         .on('muted', updateParentMedia)
         .on('participants', onParticipants)
-        .on('encryption-error', () => toast(t('keyMismatch'), 8000));
+        .on('encryption-error', () => toast(t('keyMismatch'), 8000))
+        .on('clock-skew', () => toast(t('clockSkew'), 8000))
+        .on('rejected', (p, why) => console.warn('ignored', p.identity, why));
 
     showScreen('screen-baby');
     keepAwake();
@@ -70,8 +72,10 @@ export async function startBaby(key) {
     setInterval(renderSky, 15_000);
     setInterval(sendState, 500);
 
-    // For debugging in the browser console.
-    window.__babyphone = { get gate() { return gate; }, get link() { return link; }, get settings() { return settings; } };
+    // For tests and debugging only: localStorage['babyphone.debug'] = '1'.
+    if (localStorage.getItem('babyphone.debug') === '1') {
+        window.__babyphone = { get gate() { return gate; }, get link() { return link; }, get settings() { return settings; } };
+    }
     await link.start();
 }
 
@@ -115,7 +119,7 @@ async function publishMic() {
 function parentTalking() {
     return link.peers('parent').some(p => {
         const pub = p.getTrackPublication(LivekitClient.Track.Source.Microphone);
-        return pub && pub.isSubscribed && !pub.isMuted;
+        return link.trusted(pub, p) && !pub.isMuted;
     });
 }
 
@@ -169,8 +173,8 @@ function onParticipants() {
     updateParentMedia();
 }
 
-function onData(topic, msg, participant) {
-    if (topic !== 'bp.cmd' || roleOf(participant) !== 'parent') return;
+function onData(topic, msg, participant, role) {
+    if (topic !== 'bp.cmd' || role !== 'parent') return;
     if (msg.c === 'set' && msg.s) {
         const before = settings;
         settings = mergeSettings(msg.s);
@@ -199,7 +203,7 @@ function endCall() {
 
 // Parents' voice through a plain media element; their face only during a video call.
 function onTrack(track, participant, subscribed) {
-    if (roleOf(participant) !== 'parent') return;
+    if (subscribed && link.roleOf(participant) !== 'parent') return;
     if (track.kind === 'audio') {
         if (subscribed) {
             const el = track.attach();
@@ -222,7 +226,7 @@ function updateParentMedia() {
     const caller = callFrom && link.peers('parent').find(p => p.identity === callFrom);
     const camPub = caller?.getTrackPublication(LivekitClient.Track.Source.Camera);
     const video = $('#baby-call-video');
-    if (caller && camPub?.track && !camPub.isMuted) {
+    if (caller && link.trusted(camPub, caller) && camPub.track && !camPub.isMuted) {
         camPub.track.attach(video);
         $('#baby-call').hidden = false;
     } else {

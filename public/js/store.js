@@ -41,8 +41,11 @@ export function isValidKey(key) {
     return typeof key === 'string' && /^[A-Za-z0-9_-]{22}$/.test(key);
 }
 
-/** The server only ever sees this hash of the key; it names the LiveKit room. */
-export async function roomIdFor(key) {
+/**
+ * Proof of the key for the token server. The server hashes it once more for the room name, so
+ * a room name seen on the LiveKit server cannot be used to join.
+ */
+export async function roomAuthFor(key) {
     const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`babyphone-room:${key}`));
     return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
 }

@@ -1,6 +1,6 @@
 // Parent station: hears the baby when there is sound, shows the picture on demand, talks back,
 // alarms when the baby station goes silent on the wire, and wakes the parent from a power nap.
-import { Link, roleOf, keepAwake } from './link.js';
+import { Link, keepAwake } from './link.js';
 import { unlockAudio, startAlarm, chime } from './sound.js';
 import { store } from './store.js';
 import { t, fmtTime } from './i18n.js';
@@ -34,9 +34,11 @@ export async function startParent(key) {
         .on('data', onData)
         .on('track', onTrack)
         .on('muted', renderMedia)
-        .on('participants', renderMedia)
+        .on('participants', () => { sayHello(); renderMedia(); })
         .on('playback', ok => { if (!ok) toast(t('tapToHear'), 5000); })
-        .on('encryption-error', () => toast(t('keyMismatch'), 8000));
+        .on('encryption-error', () => toast(t('keyMismatch'), 8000))
+        .on('clock-skew', () => toast(t('clockSkew'), 8000))
+        .on('rejected', (p, why) => console.warn('ignored', p.identity, why));
 
     showScreen('screen-parent');
     keepAwake();
@@ -44,6 +46,7 @@ export async function startParent(key) {
     wireParentUi(key);
     render();
     setInterval(watchdog, 1000);
+    setInterval(sayHello, 5000);
     setInterval(tickNap, 1000);
     setInterval(renderTimeline, 30_000);
     // Any tap releases audio that the browser held back.
@@ -63,7 +66,16 @@ function onLinkStatus(status) {
     render();
 }
 
+// Parent stations announce themselves (encrypted), so the baby station knows who is family.
+let lastHello = 0;
+function sayHello() {
+    if (Date.now() - lastHello < 1000) return;
+    lastHello = Date.now();
+    link.send('bp.hello', {}, { reliable: true });
+}
+
 async function onConnected() {
+    sayHello();
     // After a full reconnect our own tracks are gone: bring back what was on.
     const lp = link.room.localParticipant;
     if (talking || calling) await lp.setMicrophoneEnabled(true).catch(() => {});
@@ -76,8 +88,11 @@ async function onConnected() {
 function sendCmd(msg) { link.send('bp.cmd', msg); }
 function setBaby(patch) { sendCmd({ c: 'set', s: patch }); }
 
-function onData(topic, msg, participant) {
-    if (roleOf(participant) !== 'baby') return;
+let babyP = null;                 // the baby station that last sent a valid state
+
+function onData(topic, msg, participant, role) {
+    if (role !== 'baby') return;
+    babyP = participant;
     if (topic === 'bp.state') {
         const wasOpen = baby?.gate;
         baby = msg;
@@ -166,7 +181,7 @@ function checkBattery() {
 
 // ---------- Media ----------
 function onTrack(track, participant, subscribed) {
-    if (roleOf(participant) !== 'baby') return;
+    if (subscribed && link.roleOf(participant) !== 'baby') return;
     if (track.kind === 'audio') {
         if (subscribed) {
             const el = track.attach();
@@ -179,13 +194,16 @@ function onTrack(track, participant, subscribed) {
     renderMedia();
 }
 
-function babyParticipant() { return link?.peers('baby')[0]; }
+function babyParticipant() {
+    const verified = link?.peers('baby') || [];
+    return verified.includes(babyP) ? babyP : verified[0];
+}
 
 function renderMedia() {
     const p = babyParticipant();
     const cam = p?.getTrackPublication(LivekitClient.Track.Source.Camera);
     const wrap = $('#baby-video-wrap');
-    if (cam?.track && !cam.isMuted) {
+    if (link.trusted(cam, p) && cam.track && !cam.isMuted) {
         cam.track.attach($('#baby-video'));
         wrap.hidden = false;
     } else {

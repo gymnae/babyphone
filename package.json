@@ -6,8 +6,8 @@
   "type": "module",
   "scripts": {
     "start": "node server.js",
-    "dev": "node --watch server.js",
-    "test": "node test/e2e.mjs"
+    "dev": "node --watch server.js --dev",
+    "test": "node test/e2e.mjs && node test/security.mjs"
   },
   "dependencies": {
     "compression": "^1.8.1",
@@ -16,7 +16,7 @@
     "livekit-server-sdk": "^2.19.2"
   },
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=22.0.0"
   },
   "license": "AGPL-3.0-or-later",
   "repository": {

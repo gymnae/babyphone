@@ -105,6 +105,7 @@ const en = {
     callOn: 'Video call running',
     camOn: 'Picture on',
     tapToHear: 'Tap the screen to hear your baby',
+    clockSkew: 'The clocks of the phones differ by more than a minute. Set both to automatic time.',
 };
 
 const de = {
@@ -212,6 +213,7 @@ const de = {
     callOn: 'Videoanruf läuft',
     camOn: 'Bild an',
     tapToHear: 'Tippe auf den Bildschirm, um dein Baby zu hören',
+    clockSkew: 'Die Uhren der Handys gehen mehr als eine Minute auseinander. Bitte bei beiden die automatische Uhrzeit einschalten.',
 };
 
 export const lang = (navigator.languages || [navigator.language]).some(l => /^de\b/i.test(l)) ? 'de' : 'en';

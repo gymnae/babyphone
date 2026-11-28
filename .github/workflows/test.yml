@@ -1,5 +1,6 @@
-# Runs the end-to-end test: a baby station and a parent station in headless Chromium,
-# talking through a LiveKit dev server, with a cry-like fake microphone.
+# Runs the end-to-end test (a baby station and a parent station in headless Chromium, talking
+# through a LiveKit dev server, with a cry-like fake microphone) and the security test (intruders
+# without the family key must not reach the child or fool the parent).
 name: Test
 
 on:
@@ -17,7 +18,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
 
       - name: Install dependencies
         run: npm ci
@@ -29,15 +34,16 @@ jobs:
         run: npx playwright-core install --with-deps chromium
 
       - name: Start LiveKit (dev mode)
-        run: docker run -d --name livekit --network host livekit/livekit-server --dev --bind 0.0.0.0
+        run: docker run -d --name livekit --network host livekit/livekit-server --dev --bind 127.0.0.1
 
       - name: Start the app
         run: |
-          PORT=3000 LIVEKIT_URL=ws://127.0.0.1:7880 node server.js > server.log 2>&1 &
+          # Real (non-dev) startup path, with the dev server's keys passed explicitly.
+          PORT=3000 LIVEKIT_URL=ws://127.0.0.1:7880 LIVEKIT_API_KEY=devkey LIVEKIT_API_SECRET=secret node server.js > server.log 2>&1 &
           for i in $(seq 30); do curl -sf localhost:3000/healthz && curl -sf localhost:7880 && exit 0; sleep 1; done
           exit 1
 
-      - name: End-to-end test
+      - name: End-to-end and security tests
         run: SCREENSHOTS=screenshots npm test
         env:
           BASE: http://localhost:3000
@@ -49,7 +55,7 @@ jobs:
           cp server.log screenshots/ || true
           docker logs livekit > screenshots/livekit.log 2>&1 || true
 
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: e2e-screenshots

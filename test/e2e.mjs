@@ -54,14 +54,18 @@ const phone = async name => {
     const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, permissions: ['microphone', 'camera'], locale: 'en-US' });
     const page = await ctx.newPage();
     page.on('pageerror', e => console.error(`[${name}]`, e.message));
+    // Any Content-Security-Policy violation fails the test: the policy must fit the app exactly.
+    page.on('console', m => { if (/Content Security Policy|Refused to/i.test(m.text())) cspViolations.push(`[${name}] ${m.text()}`); });
     return page;
 };
+const cspViolations = [];
 const alarmKind = page => page.evaluate(() => { const a = document.querySelector('#alarm'); return a.hidden ? null : a.dataset.kind; });
 
 try {
     // Pair: the baby phone creates the key, the parent phone opens the pairing link.
     const baby = await phone('baby');
     await baby.goto(BASE);
+    await baby.evaluate(() => localStorage.setItem('babyphone.debug', '1'));
     await shot(baby, 'setup');
     await baby.click('#btn-create');
     await shot(baby, 'role');
@@ -158,6 +162,9 @@ try {
     assert.equal(await alarmKind(parent), 'lost');
     step(`connection-lost alarm after ${((Date.now() - t0) / 1000).toFixed(1)} s`);
     await shot(parent, 'parent-lost');
+
+    assert.deepEqual(cspViolations, [], 'no Content-Security-Policy violations');
+    step('no Content-Security-Policy violations');
 
     console.log('\nAll checks passed.');
 } catch (e) {

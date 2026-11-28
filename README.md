@@ -24,7 +24,9 @@
 ## Privacy
 
 - The first device creates a random 128-bit **family key**. Other devices get it by QR code, in the URL fragment (`/#pair=…`), which browsers never send to a server.
-- The server only sees a SHA-256 hash of the key, which names the LiveKit room. **All audio and video is end-to-end encrypted** with the key (LiveKit E2EE), so neither this server nor the LiveKit server can listen in.
+- **All audio and video is end-to-end encrypted** with the key (LiveKit E2EE), so neither this server nor the LiveKit server can listen in. Data messages are additionally sealed with AES-GCM under a key derived from the family key.
+- **Being in the room is not enough.** Devices only trust each other after proving the key: unencrypted tracks and messages that are not sealed with the key are ignored, and messages carry a sequence number and timestamp against replays. Someone who gets into the room without the key cannot talk to your child, control the baby station or fake an "all quiet".
+- To get a token, a phone proves it knows the key (it sends a hash of it). The server hashes that once more for the room name, so a room name seen on the LiveKit server cannot be used to join.
 - The server stores nothing: no database, no accounts, no logs of content. Settings live in each phone's localStorage.
 
 ## Run it
@@ -46,22 +48,45 @@ Or build it yourself with `docker build -t babyphone .`.
 
 | Variable | Default | |
 |---|---|---|
-| `LIVEKIT_URL` | `ws://127.0.0.1:7880` | LiveKit WebSocket URL the browsers connect to |
-| `LIVEKIT_API_KEY` / `LIVEKIT_API_SECRET` | `devkey` / `secret` | LiveKit API credentials (dev defaults) |
+| `LIVEKIT_URL` | required | LiveKit WebSocket URL the browsers connect to (`wss://…`) |
+| `LIVEKIT_API_KEY` / `LIVEKIT_API_SECRET` | required | LiveKit API credentials. The server refuses to start without them (except with `--dev`) |
 | `PORT` | `3000` | HTTP port |
-| `TRUST_PROXY` | `loopback` | Express `trust proxy` setting, for the rate limit behind a reverse proxy |
+| `TRUST_PROXY` | `loopback` | Address or network of your reverse proxy, e.g. `172.16.0.0/12` for a Docker network. See below |
 
 Serve it over HTTPS: browsers only allow the microphone, camera and encryption on secure pages (or `localhost`).
+
+## Deploying safely
+
+- **Give it its own origin**, e.g. `baby.example.com`, not a path on another app's domain. The family key lives in the browser's storage for that origin, so any script bug in another app on the same origin could read it.
+- **Set `TRUST_PROXY`** to your reverse proxy's address or network. Otherwise all clients share one rate-limit bucket and anyone can block reconnects. The server logs a warning when it sees a proxy it does not trust. Never use `true` on a port the internet can reach directly.
+- **Keep tokens out of logs.** Browsers send the LiveKit token in the WebSocket URL (`?access_token=…`). Tokens live 10 minutes, but if your proxy writes access logs, strip it (Caddy 2.8+):
+  ```caddy
+  log {
+      format filter {
+          request>uri query {
+              delete access_token
+          }
+      }
+  }
+  ```
+- **Sharing LiveKit with other apps** works, but those apps must not hand out tokens for rooms starting with `bp-` and must not publish room names. Encryption still protects content if they do, but strangers could fill the room (8 participants at most) or keep the baby station busy.
+- Use HTTPS with HSTS at the proxy. The app sets a strict Content-Security-Policy, `frame-ancestors 'none'` and related headers itself.
 
 ## Develop and test
 
 ```bash
-docker run --rm --network host livekit/livekit-server --dev --bind 0.0.0.0   # LiveKit dev server
-npm install && npm run dev                                                    # app on :3000, dev keys
-npm test                                                                      # end-to-end test
+docker run --rm --network host livekit/livekit-server --dev --bind 127.0.0.1   # LiveKit dev server
+npm install && npm run dev                                                      # app on :3000 with the dev keys
+npm test                                                                        # end-to-end and security tests
 ```
 
-`npm test` runs a baby station and a parent station in two headless Chromium windows, with a cry-like fake microphone. It checks pairing, encryption, voice activation, live listening, picture, video call, talk-back, the wake-up clock, the child's call, the power-nap alarm, settings sync and the connection-lost alarm. Install a browser with `npx playwright-core install chromium` or point `CHROMIUM` at one; `SCREENSHOTS=dir` saves screenshots. The same test runs on every push in GitHub Actions.
+The LiveKit dev server uses publicly known keys, so keep it on `127.0.0.1`.
+
+`npm test` runs two suites in headless Chromium:
+- **End to end** (`test/e2e.mjs`): a baby station and a parent station with a cry-like fake microphone. Pairing, encryption, voice activation, live listening, picture, video call, talk-back, the wake-up clock, the child's call, the power-nap alarm, settings sync, the connection-lost alarm, and no Content-Security-Policy violations.
+- **Security** (`test/security.mjs`): intruders without the family key, one who only knows the room name, one in the room without encryption, one with the wrong key. They must not get into the room, be heard by the child, change settings or suppress the connection-lost alarm with fake heartbeats. Also checks headers, token claims and the room size limit.
+
+Install a browser with `npx playwright-core install chromium` or point `CHROMIUM` at one; `SCREENSHOTS=dir` saves screenshots. The security test talks to the LiveKit API (`LIVEKIT_HTTP_URL`, default `http://127.0.0.1:7880`, dev keys). Both run on every push in GitHub Actions.
 
 ## Project layout
 
@@ -77,6 +102,7 @@ public/js/sound.js   noise gate and alarm tones (Web Audio)
 public/js/sky.js     wake-up clock phases
 public/js/i18n.js    English and German
 test/e2e.mjs         end-to-end test
+test/security.mjs    security regression test
 ```
 
 ## License
