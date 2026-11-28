@@ -5,7 +5,10 @@ import { NoiseGate, unlockAudio, chime } from './sound.js';
 import { skyPhase } from './sky.js';
 import { store } from './store.js';
 import { t } from './i18n.js';
-import { $, showScreen, openSheet, showPairSheet, toast } from './ui.js';
+import { $, showScreen, openSheet, showPairSheet, toast, wireDevices, showGone } from './ui.js';
+import { Family } from './family.js';
+import { askPush, pausePush } from './push.js';
+import { NoisePlayer, NOISE_COLORS } from './noise.js';
 
 const DEFAULTS = {
     mode: 'auto',          // auto: voice activated | live: always sending
@@ -16,12 +19,21 @@ const DEFAULTS = {
     nap: 0,                // timestamp: sun at this time (a nap), 0 = none
     light: 'glow',         // glow | dark
     callBtn: true,
+    night: false,          // night picture: slower frames, longer exposure
+    redLight: true,        // dim red screen light while the night picture is on
+    noise: 'off',          // sleep sound: off | pink | brown
+    noiseVol: 0.4,
+    noiseMin: 60,          // fades out after this many minutes, 0 = keeps playing
+    noiseUntil: 0,         // timestamp, set here when the sound starts (0 = no end)
 };
+const NOISE_TIMERS = [0, 30, 60, 120];
 
-let link, gate, rawMic, micPub, settings, battery = null;
+let link, family, gate, rawMic, micPub, settings, battery = null;
 let callFrom = null;       // identity of the parent in a video call with us
 let ringingUntil = 0;
 const audioEls = new Map();
+// Our own sleep sound reaches our own microphone: the gate takes it as background.
+const noise = new NoisePlayer({ onLouder: ms => gate?.relearn(ms) });
 
 function saveSettings() { store.set('babySettings', settings); }
 
@@ -42,6 +54,16 @@ function mergeSettings(patch) {
     if (typeof patch.nap === 'number' && patch.nap >= 0) s.nap = patch.nap;
     if (patch.light === 'glow' || patch.light === 'dark') s.light = patch.light;
     if (typeof patch.callBtn === 'boolean') s.callBtn = patch.callBtn;
+    if (typeof patch.night === 'boolean') s.night = patch.night;
+    if (typeof patch.redLight === 'boolean') s.redLight = patch.redLight;
+    if (patch.noise === 'off' || NOISE_COLORS.includes(patch.noise)) s.noise = patch.noise;
+    if (Number.isFinite(patch.noiseVol)) s.noiseVol = Math.min(1, Math.max(0.05, patch.noiseVol));
+    if (NOISE_TIMERS.includes(patch.noiseMin)) s.noiseMin = patch.noiseMin;
+    // The timer runs from when the sound starts, or from when it is changed.
+    if (s.noise === 'off') s.noiseUntil = 0;
+    else if (settings.noise === 'off' || NOISE_TIMERS.includes(patch.noiseMin)) {
+        s.noiseUntil = s.noiseMin ? Date.now() + s.noiseMin * 60_000 : 0;
+    }
     return s;
 }
 
@@ -53,8 +75,30 @@ export async function startBaby(key) {
     unlockAudio();
     await acquireMic();
 
-    link = new Link({ key, role: 'baby' });
-    link.on('connected', onConnected)
+    family = new Family({ onRekey: newKey => switchLink(newKey), onRemoved: kind => leave(kind) });
+    link = makeLink(key);
+
+    showScreen('screen-baby');
+    keepAwake();
+    navigator.getBattery?.().then(b => { battery = b; }).catch(() => {});
+    wireBabyUi();
+    wireDevices(family);
+    renderSky();
+    setInterval(renderSky, 15_000);
+    applyNoise();
+    setInterval(noiseTimer, 5_000);
+    setInterval(sendState, 500);
+
+    // For tests and debugging only: localStorage['babyphone.debug'] = '1'.
+    if (localStorage.getItem('babyphone.debug') === '1') {
+        window.__babyphone = { get gate() { return gate; }, get link() { return link; }, get settings() { return settings; }, get family() { return family; }, noise };
+    }
+    await link.start();
+}
+
+function makeLink(key) {
+    const l = new Link({ key, role: 'baby' });
+    l.on('connected', onConnected)
         .on('status', renderStatus)
         .on('data', onData)
         .on('track', onTrack)
@@ -62,21 +106,27 @@ export async function startBaby(key) {
         .on('participants', onParticipants)
         .on('encryption-error', () => toast(t('keyMismatch'), 8000))
         .on('clock-skew', () => toast(t('clockSkew'), 8000))
+        .on('retired', () => leave('retired'))
         .on('rejected', (p, why) => console.warn('ignored', p.identity, why));
+    family.attach(l);
+    return l;
+}
 
-    showScreen('screen-baby');
-    keepAwake();
-    navigator.getBattery?.().then(b => { battery = b; }).catch(() => {});
-    wireBabyUi(key);
-    renderSky();
-    setInterval(renderSky, 15_000);
-    setInterval(sendState, 500);
-
-    // For tests and debugging only: localStorage['babyphone.debug'] = '1'.
-    if (localStorage.getItem('babyphone.debug') === '1') {
-        window.__babyphone = { get gate() { return gate; }, get link() { return link; }, get settings() { return settings; } };
-    }
+// A device was removed: the family moved to a new key, and so do we, without stopping.
+async function switchLink(key) {
+    const old = link;
+    micPub = null;
+    callFrom = null;
+    link = makeLink(key);
+    await old.stop();
     await link.start();
+}
+
+async function leave(kind) {
+    noise.stop(0);
+    await link.stop();
+    rawMic?.stop();
+    showGone(kind);
 }
 
 // ---------- Microphone and the noise gate ----------
@@ -91,7 +141,12 @@ async function acquireMic() {
     }
     gate?.stop();
     gate = new NoiseGate(rawMic, {
-        onOpen: () => { applyGate(); if (settings.mode === 'auto') link?.send('bp.event', { e: 'noise' }); },
+        onOpen: () => {
+            applyGate();
+            if (settings.mode !== 'auto') return;
+            link?.send('bp.event', { e: 'noise' });
+            if (link?.auth) askPush(link.auth, 'noise');    // for parent phones in the background
+        },
         onClose: () => { applyGate(); if (settings.mode === 'auto') link?.send('bp.event', { e: 'quiet' }); },
     });
     gate.sensitivity = settings.sens;
@@ -143,15 +198,37 @@ async function applyCamera() {
     if (!link?.connected) return;
     const lp = link.room.localParticipant;
     const want = settings.camera || !!callFrom;
+    // At night (and not in a call): fewer frames, so each one can be exposed longer.
+    const night = settings.night && !callFrom;
+    const fps = night ? 8 : 15;
+    const capture = { facingMode: settings.facing, resolution: { ...LivekitClient.VideoPresets.h540.resolution, frameRate: fps } };
     try {
-        await lp.setCameraEnabled(want,
-            { facingMode: settings.facing, resolution: LivekitClient.VideoPresets.h540.resolution },
-            { simulcast: false, videoEncoding: { maxBitrate: 700_000, maxFramerate: 15 } });
+        await lp.setCameraEnabled(want, capture,
+            { simulcast: false, videoEncoding: { maxBitrate: night ? 400_000 : 700_000, maxFramerate: fps } });
     } catch (e) { console.warn('camera', e); }
-    const camPub = lp.getTrackPublication(LivekitClient.Track.Source.Camera);
+    let camPub = lp.getTrackPublication(LivekitClient.Track.Source.Camera);
+    // A running camera keeps its first capture settings; switching night on or off restarts it.
+    if (want && camPub?.track && camNight !== null && camNight !== night) {
+        await camPub.track.restartTrack(capture).catch(e => console.warn('camera restart', e));
+        camPub = lp.getTrackPublication(LivekitClient.Track.Source.Camera);
+    }
+    if (want && camPub?.track) await tuneExposure(camPub.track.mediaStreamTrack, night);
+    camNight = want ? night : null;
+    renderSky();
     const preview = $('#baby-preview');
     if (want && camPub?.track) { camPub.track.attach(preview); preview.hidden = false; }
     else preview.hidden = true;
+}
+
+let camNight = null;
+
+// Where the browser allows it (Android Chrome), lean the automatic exposure towards brighter.
+async function tuneExposure(mst, night) {
+    const caps = mst?.getCapabilities?.() || {};
+    const want = {};
+    if (caps.exposureMode?.includes('continuous')) want.exposureMode = 'continuous';
+    if (caps.exposureCompensation) want.exposureCompensation = night ? caps.exposureCompensation.max : 0;
+    if (Object.keys(want).length) await mst.applyConstraints({ advanced: [want] }).catch(() => {});
 }
 
 async function flipCamera() {
@@ -176,15 +253,7 @@ function onParticipants() {
 function onData(topic, msg, participant, role) {
     if (topic !== 'bp.cmd' || role !== 'parent') return;
     if (msg.c === 'set' && msg.s) {
-        const before = settings;
-        settings = mergeSettings(msg.s);
-        saveSettings();
-        if (gate) gate.sensitivity = settings.sens;
-        applyGate();
-        if (before.camera !== settings.camera) applyCamera();
-        if (before.facing !== settings.facing) flipCamera();
-        renderSky();
-        sendState();
+        changeSettings(msg.s);
     } else if (msg.c === 'call') {
         if (msg.on) { callFrom = participant.identity; stopRinging(); }
         else if (participant.identity === callFrom) callFrom = null;
@@ -192,6 +261,39 @@ function onData(topic, msg, participant, role) {
         applyCamera();
         updateParentMedia();
     }
+}
+
+function changeSettings(patch) {
+    const before = settings;
+    settings = mergeSettings(patch);
+    saveSettings();
+    if (gate) gate.sensitivity = settings.sens;
+    applyGate();
+    if (before.camera !== settings.camera || before.night !== settings.night) applyCamera();
+    if (before.facing !== settings.facing) flipCamera();
+    if (before.noise !== settings.noise || before.noiseVol !== settings.noiseVol) applyNoise();
+    renderSky();
+    sendState();
+}
+
+// ---------- Sleep sound ----------
+function applyNoise() {
+    if (settings.noise !== 'off' && settings.noiseUntil && Date.now() >= settings.noiseUntil) {
+        settings = { ...settings, noise: 'off', noiseUntil: 0 };
+        saveSettings();
+    }
+    if (settings.noise === 'off') noise.stop(3);
+    else noise.set(settings.noise, settings.noiseVol);
+    $('#baby-noise').querySelectorAll('[data-noise]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.noise === settings.noise)));
+}
+
+function noiseTimer() {
+    if (settings.noise === 'off' || !settings.noiseUntil || Date.now() < settings.noiseUntil) return;
+    settings = { ...settings, noise: 'off', noiseUntil: 0 };
+    saveSettings();
+    noise.stop(30);      // a slow fade, so the end does not wake anyone
+    applyNoise();
+    sendState();
 }
 
 function endCall() {
@@ -223,6 +325,7 @@ function updateParentMedia() {
     applyGate();
     const talking = parentTalking();
     if (talking) stopRinging();
+    noise.duck(talking || !!callFrom);   // so the child hears the parent
     const caller = callFrom && link.peers('parent').find(p => p.identity === callFrom);
     const camPub = caller?.getTrackPublication(LivekitClient.Track.Source.Camera);
     const video = $('#baby-call-video');
@@ -259,6 +362,10 @@ function renderSky() {
     if (settings.nap && Date.now() > settings.nap + 60 * 60_000) { settings.nap = 0; saveSettings(); }
     sky.dataset.phase = phase;
     sky.dataset.light = settings.light;
+    // The screen faces the bed: in the night picture, a dim red glow lights the child a little
+    // (red disturbs sleep the least).
+    const camPub = link?.room?.localParticipant.getTrackPublication(LivekitClient.Track.Source.Camera);
+    $('#red-light-layer').hidden = !(settings.night && settings.redLight && camPub?.track && !camPub.isMuted && !callFrom);
     $('#sky-greeting').textContent = phase === 'wake' ? t('greetWake') : '';
     $('#kid-call').hidden = !settings.callBtn;
 }
@@ -272,7 +379,11 @@ function stopRinging() {
     $('#kid-call').classList.remove('ringing');
 }
 
-function wireBabyUi(key) {
+function wireBabyUi() {
+    $('#baby-noise').addEventListener('click', e => {
+        const btn = e.target.closest('[data-noise]');
+        if (btn) changeSettings({ noise: btn.dataset.noise });
+    });
     const kid = $('#kid-call');
     kid.addEventListener('click', () => {
         if (Date.now() < ringingUntil) return;
@@ -280,6 +391,7 @@ function wireBabyUi(key) {
         kid.classList.add('ringing');
         chime();
         link.send('bp.event', { e: 'call' });
+        if (link.auth) askPush(link.auth, 'call');
         setTimeout(() => { if (Date.now() >= ringingUntil) stopRinging(); }, 30_000);
     });
 
@@ -297,9 +409,12 @@ function wireBabyUi(key) {
     // Keyboard users: Enter opens directly.
     lock.addEventListener('keydown', e => { if (e.key === 'Enter') openBabySheet(); });
 
-    $('#btn-baby-add').addEventListener('click', () => showPairSheet(key));
+    $('#btn-baby-add').addEventListener('click', () => showPairSheet());
     $('#btn-baby-flip').addEventListener('click', flipCamera);
     $('#btn-baby-stop').addEventListener('click', async () => {
+        // Stopped on purpose: parent phones should not get a "baby station offline" push.
+        await pausePush(link.auth);
+        noise.stop(0);
         await link.stop();
         location.reload();
     });
@@ -328,5 +443,6 @@ function openBabySheet() {
     clearInterval(factsTimer);
     factsTimer = setInterval(render, 1000);
     sheet.addEventListener('close', () => clearInterval(factsTimer), { once: true });
+    window.dispatchEvent(new Event('family-change'));
     openSheet(sheet);
 }

@@ -8,39 +8,15 @@
 // Env: BASE (default http://localhost:3000), CHROMIUM (path to a Chromium binary; default:
 // Playwright's own), SCREENSHOTS (a folder to save screenshots to, optional).
 import { chromium } from 'playwright-core';
-import { writeFileSync, mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
+import { pair, storeOf, cryWav } from './helpers.mjs';
 
 const BASE = process.env.BASE || 'http://localhost:3000';
 const SHOTS = process.env.SCREENSHOTS;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const step = (...a) => console.log('✓', ...a);
 const shot = (page, name) => SHOTS ? page.screenshot({ path: join(SHOTS, `${name}.png`) }) : null;
-
-// A cry-like test signal: 12 s of quiet room hiss, then warbling tones of 1.5 s and 1.2 s, repeated.
-function cryWav() {
-    const sr = 48000, samples = [];
-    const seg = (sec, f = 0, amp = 0) => {
-        for (let i = 0; i < sr * sec; i++) {
-            const t = i / sr;
-            let v = (Math.random() * 2 - 1) * 0.002;
-            if (f) v += amp * Math.sin(2 * Math.PI * (f + 60 * Math.sin(2 * Math.PI * 5 * t)) * t) * Math.min(1, t * 10, (sec - t) * 10);
-            samples.push(v);
-        }
-    };
-    for (let i = 0; i < 8; i++) { seg(12); seg(1.5, 450, 0.3); seg(0.3); seg(1.2, 500, 0.3); }
-    const buf = Buffer.alloc(44 + samples.length * 2);
-    buf.write('RIFF', 0); buf.writeUInt32LE(36 + samples.length * 2, 4); buf.write('WAVEfmt ', 8);
-    buf.writeUInt32LE(16, 16); buf.writeUInt16LE(1, 20); buf.writeUInt16LE(1, 22);
-    buf.writeUInt32LE(sr, 24); buf.writeUInt32LE(sr * 2, 28); buf.writeUInt16LE(2, 32); buf.writeUInt16LE(16, 34);
-    buf.write('data', 36); buf.writeUInt32LE(samples.length * 2, 40);
-    samples.forEach((v, i) => buf.writeInt16LE(Math.round(Math.max(-1, Math.min(1, v)) * 32767), 44 + i * 2));
-    const file = join(mkdtempSync(join(tmpdir(), 'babyphone-')), 'cry.wav');
-    writeFileSync(file, buf);
-    return file;
-}
 
 const browser = await chromium.launch({
     executablePath: process.env.CHROMIUM || undefined,
@@ -62,7 +38,7 @@ const cspViolations = [];
 const alarmKind = page => page.evaluate(() => { const a = document.querySelector('#alarm'); return a.hidden ? null : a.dataset.kind; });
 
 try {
-    // Pair: the baby phone creates the key, the parent phone opens the pairing link.
+    // Pair: the baby phone creates the family, the parent phone scans its code and is let in.
     const baby = await phone('baby');
     await baby.goto(BASE);
     await baby.evaluate(() => localStorage.setItem('babyphone.debug', '1'));
@@ -70,16 +46,19 @@ try {
     await baby.click('#btn-create');
     await shot(baby, 'role');
     await baby.click('#btn-role-baby');
-    const key = await baby.evaluate(() => JSON.parse(localStorage.getItem('babyphone.v1')).key);
     await baby.click('#btn-start');
     await baby.waitForSelector('#screen-baby:not([hidden])');
 
     const parent = await phone('parent');
-    await parent.goto(`${BASE}/#pair=${key}`);
+    await pair(baby, parent, 'Parent phone');
+    const [bs, ps] = [await storeOf(baby), await storeOf(parent)];
+    assert.equal(ps.key, bs.key, 'the parent phone got the family key');
+    assert.ok(ps.members[bs.device] && bs.members[ps.device], 'each knows the other device');
+    await parent.evaluate(() => localStorage.setItem('babyphone.debug', '1'));
     await parent.click('#btn-role-parent');
     await parent.click('#btn-start');
     await parent.waitForFunction(() => document.querySelector('#hero').dataset.state !== 'waiting', null, { timeout: 20000 });
-    step('paired and connected');
+    step('paired with approval (same code on both phones) and connected');
 
     const e2ee = await baby.evaluate(() => window.__babyphone.link.room.isE2EEEnabled);
     assert.equal(e2ee, true, 'end-to-end encryption is on');
@@ -112,6 +91,25 @@ try {
     step('picture on demand');
     await sleep(1000);
     await shot(parent, 'parent-picture');
+
+    // Night picture: slower frames on the baby station, red light, brightened view on the parent
+    await parent.click('#night-on');
+    await baby.waitForFunction(() => {
+        const t = window.__babyphone.link.room.localParticipant.getTrackPublication(LivekitClient.Track.Source.Camera)?.track;
+        return window.__babyphone.settings.night && t && t.mediaStreamTrack.getSettings().frameRate <= 10;
+    }, null, { timeout: 10000 });
+    await baby.waitForSelector('#red-light-layer:not([hidden])', { state: 'attached', timeout: 5000 });
+    await parent.waitForFunction(() => {
+        const c = document.querySelector('#baby-night');
+        return !c.hidden && c.width > 0 && Number(c.dataset.gain) >= 1;
+    }, null, { timeout: 10000 });
+    await shot(parent, 'parent-night-picture');
+    await parent.click('#red-light');
+    await baby.waitForSelector('#red-light-layer[hidden]', { state: 'attached', timeout: 5000 });
+    await parent.click('#night-on');
+    await parent.waitForSelector('#baby-night[hidden]', { state: 'attached', timeout: 10000 });
+    await parent.click('#red-light');
+    step('night picture: 8 fps on the baby station, red light, brightened and smoothed on the parent');
 
     // Two-way video call
     await parent.click('#act-call');
@@ -154,6 +152,111 @@ try {
     await sleep(1500);
     assert.equal(await baby.evaluate(() => window.__babyphone.settings.sens), 0.9);
     step('settings sync');
+
+    // Sleep sound. The baby station's microphone hears its own speaker, so listen to exactly what
+    // the speaker gets with two gates like the real one: one relearns as the real one does, one does not.
+    await baby.evaluate(async () => {
+        const { NoiseGate, audioCtx } = await import('/js/sound.js');
+        const n = window.__babyphone.noise, c = audioCtx();
+        const mic = c.createMediaStreamDestination();
+        n.output().connect(mic);
+        const gate = () => { const g = new NoiseGate(mic.stream.getAudioTracks()[0]); g.sensitivity = 0.9; g.opened = 0; g.onOpen = () => g.opened++; return g; };
+        const relearning = gate(), naive = gate();
+        const onLouder = n.onLouder;
+        n.onLouder = ms => { onLouder(ms); relearning.relearn(ms); };
+        window.__noiseTest = { relearning, naive, mic };
+    });
+    await sleep(1500);
+    await parent.click('#noise-chips [data-noise=brown]');
+    await baby.waitForFunction(() => window.__babyphone.noise.playing && window.__babyphone.noise.color === 'brown', null, { timeout: 5000 });
+    await parent.waitForFunction(() => document.querySelector('#noise-chips [data-noise=brown]').getAttribute('aria-pressed') === 'true'
+        && /until/.test(document.querySelector('#noise-state').textContent), null, { timeout: 5000 });
+    await sleep(9000);   // fade-in and relearning
+    const gates = await baby.evaluate(() => { const { relearning, naive } = window.__noiseTest; return { relearning: relearning.opened, naive: naive.opened, floor: relearning.floor, db: relearning.db }; });
+    assert.ok(gates.naive > 0, 'the sound is loud enough to open a gate that does not relearn');
+    assert.equal(gates.relearning, 0, `the sleep sound does not count as the child (${JSON.stringify(gates)})`);
+    // A cry-like tone over the noise still opens it.
+    await baby.evaluate(async () => {
+        const { audioCtx } = await import('/js/sound.js');
+        const c = audioCtx(), o = c.createOscillator(), g = c.createGain();
+        o.frequency.value = 450; g.gain.value = 0.3;
+        o.connect(g).connect(window.__noiseTest.mic);
+        o.start(); o.stop(c.currentTime + 1.5);
+    });
+    await sleep(2000);
+    assert.equal(await baby.evaluate(() => window.__noiseTest.relearning.opened), 1, 'crying over the sleep sound still counts');
+
+    // Octave bands 100-200 Hz vs 1.6-3.2 kHz: equal for pink, 12 dB apart for brown (-3 dB per octave band).
+    const tilt = () => baby.evaluate(async () => {
+        const a = window.__babyphone.noise.analyser, f = new Float32Array(a.frequencyBinCount), hz = a.context.sampleRate / a.fftSize;
+        const band = (lo, hi) => { let e = 0; for (let i = Math.ceil(lo / hz); i < hi / hz; i++) e += 10 ** (f[i] / 10); return 10 * Math.log10(e); };
+        let d = 0;
+        for (let k = 0; k < 10; k++) { a.getFloatFrequencyData(f); d += band(100, 200) - band(1600, 3200); await new Promise(r => setTimeout(r, 150)); }
+        return d / 10;
+    });
+    const brownTilt = await tilt();
+    await parent.click('#noise-chips [data-noise=pink]');
+    await baby.waitForFunction(() => window.__babyphone.noise.color === 'pink', null, { timeout: 5000 });
+    await sleep(4500);
+    const pinkTilt = await tilt();
+    assert.ok(brownTilt > 9 && brownTilt < 15, `brown noise: ${brownTilt.toFixed(1)} dB`);
+    assert.ok(Math.abs(pinkTilt) < 4.5, `pink noise: ${pinkTilt.toFixed(1)} dB`);
+    assert.ok(brownTilt - pinkTilt > 7, 'brown is clearly deeper than pink');
+
+    // Quieter while a parent talks, so the child hears them.
+    await parent.click('#act-talk');
+    await baby.waitForFunction(() => window.__babyphone.noise.ducked, null, { timeout: 8000 });
+    await parent.click('#act-talk');
+    await baby.waitForFunction(() => !window.__babyphone.noise.ducked, null, { timeout: 8000 });
+
+    // The timer: "keep playing", then a timer that runs out fades it and tells the parents.
+    await parent.click('#noise-timer [data-noise-min="0"]');
+    await parent.waitForFunction(() => /turn it off/.test(document.querySelector('#noise-state').textContent), null, { timeout: 5000 });
+    assert.equal(await baby.evaluate(() => window.__babyphone.settings.noiseUntil), 0);
+    await baby.evaluate(() => { window.__babyphone.settings.noiseUntil = Date.now() - 1; });
+    await baby.waitForFunction(() => !window.__babyphone.noise.playing, null, { timeout: 8000 });
+    await parent.waitForFunction(() => document.querySelector('#noise-chips [data-noise=off]').getAttribute('aria-pressed') === 'true', null, { timeout: 5000 });
+    await baby.evaluate(() => { const { relearning, naive, mic } = window.__noiseTest; relearning.stop(); naive.stop(); window.__babyphone.noise.output().disconnect(mic); });
+    step(`sleep sound: brown (${brownTilt.toFixed(1)} dB tilt) and pink (${pinkTilt.toFixed(1)} dB), not mistaken for the child, quieter while a parent talks, timer`);
+
+    // Devices: a second parent phone is added from the first one, then removed from the baby station
+    const parent2 = await phone('parent2');
+    await parent.click('#btn-parent-menu');
+    await pair(parent, parent2, 'Grandma');
+    await parent.keyboard.press('Escape');
+    await parent2.click('#btn-role-parent');
+    await parent2.click('#btn-start');
+    await parent2.waitForFunction(() => ['quiet', 'sound', 'live'].includes(document.querySelector('#hero').dataset.state), null, { timeout: 20000 });
+    await baby.evaluate(() => window.dispatchEvent(new Event('family-change')));
+    await baby.waitForFunction(() => window.__babyphone.family.online().size === 2, null, { timeout: 15000 });
+    await baby.evaluate(() => document.querySelector('#baby-sheet').showModal());
+    await baby.evaluate(() => window.dispatchEvent(new Event('family-change')));
+    const listed = await baby.$$eval('#baby-sheet [data-devices] .device', els => els.map(e => e.textContent));
+    assert.equal(listed.length, 3, `three devices listed: ${listed}`);
+    assert.ok(listed.some(t => t.includes('Grandma') && t.includes('Online now')));
+    await shot(baby, 'baby-devices');
+    step('device list: three devices, a second parent phone added by the first');
+
+    const p2 = await storeOf(parent2);
+    baby.once('dialog', d => d.accept());
+    await baby.click(`#baby-sheet .device[data-id="${p2.device}"] button`);
+    await parent2.waitForSelector('#screen-gone:not([hidden])', { timeout: 15000 });
+    assert.match(await parent2.textContent('#gone-title'), /removed/);
+    await baby.waitForFunction(epoch => JSON.parse(localStorage.getItem('babyphone.v1')).epoch === epoch, 1, { timeout: 10000 });
+    await parent.waitForFunction(epoch => JSON.parse(localStorage.getItem('babyphone.v1')).epoch === epoch, 1, { timeout: 10000 });
+    const [bs2, ps2] = [await storeOf(baby), await storeOf(parent)];
+    assert.equal(ps2.key, bs2.key, 'the remaining parent has the new key');
+    assert.notEqual(bs2.key, bs.key, 'the key changed');
+    assert.ok(!bs2.members[p2.device] && !ps2.members[p2.device], 'Grandma is gone from the lists');
+    await parent.waitForFunction(() => ['quiet', 'sound', 'live'].includes(document.querySelector('#hero').dataset.state), null, { timeout: 20000 });
+    await baby.waitForFunction(() => window.__babyphone.link.peers('parent').length === 1, null, { timeout: 15000 });
+    assert.equal(await alarmKind(parent), null, 'no alarm while the family moved to the new key');
+    const oldAuth = await parent2.evaluate(key => import('/js/store.js').then(m => m.roomAuthFor(key)), p2.key);
+    const oldToken = await fetch(`${BASE}/api/token`, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify({ auth: oldAuth, role: 'parent', device: p2.device }) });
+    assert.equal(oldToken.status, 410, 'the old key gets no token any more');
+    await shot(parent2, 'removed');
+    step('removing a device: new key for the others without interruption, the removed phone is told, the old key is refused');
+    await baby.keyboard.press('Escape');
 
     // The baby station disappears: alarm within ~15 s
     await baby.close();

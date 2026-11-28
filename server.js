@@ -1,4 +1,5 @@
-// Babyphone server: hands out LiveKit tokens and serves the app. It stores nothing.
+// Babyphone server: hands out LiveKit tokens and serves the app. It keeps no content and no family
+// keys; see datastore.js for the little it does keep (retired rooms, opt-in push subscriptions).
 //
 // Privacy model: a family shares one random key, created on the first device and passed to the
 // others by QR code in the URL fragment (never sent to a server). The key itself encrypts all
@@ -14,7 +15,9 @@ import crypto from 'crypto';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createRequire } from 'module';
-import { AccessToken, RoomConfiguration, TrackSource } from 'livekit-server-sdk';
+import { AccessToken, RoomConfiguration, RoomServiceClient, TrackSource } from 'livekit-server-sdk';
+import { openStore } from './datastore.js';
+import { createPush } from './push.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
@@ -31,9 +34,26 @@ if (!LIVEKIT_URL || !LIVEKIT_API_KEY || !LIVEKIT_API_SECRET) {
     process.exit(1);
 }
 const PORT = process.env.PORT || 3000;
+// The LiveKit API (to retire rooms and see whether a baby station is in one): ws(s):// -> http(s)://
+const LIVEKIT_HTTP_URL = process.env.LIVEKIT_HTTP_URL || LIVEKIT_URL.replace(/^ws/, 'http');
+const roomService = new RoomServiceClient(LIVEKIT_HTTP_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET);
 
 const TOKEN_TTL = '10m';          // only used to connect; LiveKit renews it for live sessions
 const MAX_PARTICIPANTS = 8;       // one baby station and a few parent phones
+const RETIRED_KEEP_MS = 400 * 24 * 3600_000;
+
+const store = openStore(process.env.DATA_DIR || path.join(__dirname, 'data'));
+for (const [room, at] of Object.entries(store.data.retired)) {
+    if (Date.now() - at > RETIRED_KEEP_MS) delete store.data.retired[room];
+}
+const push = createPush({
+    store,
+    roomService,
+    // Tests point subscriptions at a local receiver; real ones must go to a known push service.
+    extraOrigins: (process.env.PUSH_EXTRA_ORIGINS || '').split(',').filter(Boolean),
+    watchMs: Number(process.env.PUSH_WATCH_MS) || 10_000,
+    lostMs: Number(process.env.PUSH_LOST_MS) || 20_000,
+});
 
 const app = express();
 app.disable('x-powered-by');
@@ -144,7 +164,11 @@ function warnUntrustedProxy(req) {
 }
 
 // ---------- Tokens ----------
-const ROLES = new Set(['baby', 'parent']);
+const ROLES = new Set(['baby', 'parent', 'pair']);   // pair: a new device meets the one showing the code
+
+function validAuth(auth) {
+    return typeof auth === 'string' && /^[0-9a-f]{64}$/.test(auth);
+}
 
 function roomNameFor(auth) {
     return `bp-${crypto.createHash('sha256').update(`babyphone-room-name:${auth}`).digest('hex')}`;
@@ -156,9 +180,13 @@ app.post('/api/token', async (req, res) => {
     if (rateLimited(clientKey(req.ip))) return res.status(429).json({ error: 'RATE_LIMITED' });
 
     const { auth, role, device } = req.body || {};
-    if (typeof auth !== 'string' || !/^[0-9a-f]{64}$/.test(auth)) return res.status(400).json({ error: 'BAD_AUTH' });
+    if (!validAuth(auth)) return res.status(400).json({ error: 'BAD_AUTH' });
     if (!ROLES.has(role)) return res.status(400).json({ error: 'BAD_ROLE' });
     if (typeof device !== 'string' || !/^[a-z0-9]{8,32}$/.test(device)) return res.status(400).json({ error: 'BAD_DEVICE' });
+    const room = roomNameFor(auth);
+    // The family moved on to a new key (a device was removed): tell old keys so.
+    if (store.data.retired[room]) return res.status(410).json({ error: 'RETIRED' });
+    const pairing = role === 'pair';
 
     // One identity per device and role: a device that reconnects replaces its own stale session.
     const at = new AccessToken(LIVEKIT_API_KEY, LIVEKIT_API_SECRET, {
@@ -168,16 +196,78 @@ app.post('/api/token', async (req, res) => {
     });
     at.addGrant({
         roomJoin: true,
-        room: roomNameFor(auth),
-        canPublish: true,
-        canPublishSources: [TrackSource.MICROPHONE, TrackSource.CAMERA],
+        room,
+        // Pairing only exchanges a few messages: no microphone, no camera.
+        canPublish: !pairing,
+        canPublishSources: pairing ? [] : [TrackSource.MICROPHONE, TrackSource.CAMERA],
         canSubscribe: true,
         canPublishData: true,
         canUpdateOwnMetadata: false,
     });
     // Applied when the first device creates the room.
-    at.roomConfig = new RoomConfiguration({ maxParticipants: MAX_PARTICIPANTS, emptyTimeout: 60 });
+    at.roomConfig = new RoomConfiguration({ maxParticipants: pairing ? 3 : MAX_PARTICIPANTS, emptyTimeout: pairing ? 30 : 60 });
     res.json({ token: await at.toJwt(), serverUrl: LIVEKIT_URL });
+});
+
+// ---------- Retiring a room (after a device was removed) ----------
+// The devices that stay have the new key already. The old room gets no more tokens, its push
+// subscriptions are dropped, and whoever is still in it (the removed device) is disconnected.
+app.post('/api/retire', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (rateLimited(clientKey(req.ip))) return res.status(429).json({ error: 'RATE_LIMITED' });
+    const { auth } = req.body || {};
+    if (!validAuth(auth)) return res.status(400).json({ error: 'BAD_AUTH' });
+    const room = roomNameFor(auth);
+    store.data.retired[room] = Date.now();
+    push.dropRoom(room);
+    store.save();
+    roomService.deleteRoom(room).catch(() => {});
+    res.sendStatus(204);
+});
+
+// ---------- Push notifications (opt-in, parent phones) ----------
+app.get('/api/push/key', (req, res) => res.json({ publicKey: push.publicKey }));
+
+function pushRoom(req, res) {
+    res.setHeader('Cache-Control', 'no-store');
+    if (rateLimited(clientKey(req.ip))) { res.status(429).json({ error: 'RATE_LIMITED' }); return null; }
+    const { auth } = req.body || {};
+    if (!validAuth(auth)) { res.status(400).json({ error: 'BAD_AUTH' }); return null; }
+    const room = roomNameFor(auth);
+    if (store.data.retired[room]) { res.status(410).json({ error: 'RETIRED' }); return null; }
+    return room;
+}
+
+app.post('/api/push/subscribe', (req, res) => {
+    const room = pushRoom(req, res);
+    if (!room) return;
+    const { sub, device, lang } = req.body;
+    if (!push.validSubscription(sub)) return res.status(400).json({ error: 'BAD_SUBSCRIPTION' });
+    if (typeof device !== 'string' || !/^[a-z0-9]{8,32}$/.test(device)) return res.status(400).json({ error: 'BAD_DEVICE' });
+    const origin = req.headers.origin || `${req.protocol}://${req.get('host')}`;
+    push.subscribe(room, { sub, device, origin, lang: lang === 'de' ? 'de' : 'en' });
+    res.sendStatus(204);
+});
+
+app.post('/api/push/unsubscribe', (req, res) => {
+    const room = pushRoom(req, res);
+    if (!room) return;
+    if (typeof req.body.endpoint === 'string') push.unsubscribe(room, req.body.endpoint);
+    res.sendStatus(204);
+});
+
+app.post('/api/push/notify', (req, res) => {
+    const room = pushRoom(req, res);
+    if (!room) return;
+    push.notify(room, req.body.kind);
+    res.sendStatus(204);
+});
+
+app.post('/api/push/pause', (req, res) => {
+    const room = pushRoom(req, res);
+    if (!room) return;
+    push.pause(room);
+    res.sendStatus(204);
 });
 
 app.get('/healthz', (req, res) => res.send('ok'));

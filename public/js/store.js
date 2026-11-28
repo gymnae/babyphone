@@ -50,6 +50,3 @@ export async function roomAuthFor(key) {
     return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
 }
 
-export function pairLink(key) {
-    return `${location.origin}/#pair=${key}`;
-}

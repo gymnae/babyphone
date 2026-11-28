@@ -28,7 +28,7 @@ jobs:
         run: npm ci
 
       - name: Syntax check
-        run: for f in server.js public/js/*.js public/sw.js test/*.mjs; do node --check "$f"; done
+        run: for f in *.js public/js/*.js public/sw.js test/*.mjs; do node --check "$f"; done
 
       - name: Install Chromium
         run: npx playwright-core install --with-deps chromium
@@ -39,11 +39,14 @@ jobs:
       - name: Start the app
         run: |
           # Real (non-dev) startup path, with the dev server's keys passed explicitly.
-          PORT=3000 LIVEKIT_URL=ws://127.0.0.1:7880 LIVEKIT_API_KEY=devkey LIVEKIT_API_SECRET=secret node server.js > server.log 2>&1 &
+          # The push settings let test/push.mjs play the push service and keep its waits short.
+          PORT=3000 LIVEKIT_URL=ws://127.0.0.1:7880 LIVEKIT_API_KEY=devkey LIVEKIT_API_SECRET=secret \
+            DATA_DIR="$RUNNER_TEMP/babyphone-data" PUSH_EXTRA_ORIGINS=http://127.0.0.1:3999 PUSH_WATCH_MS=1000 PUSH_LOST_MS=4000 \
+            node server.js > server.log 2>&1 &
           for i in $(seq 30); do curl -sf localhost:3000/healthz && curl -sf localhost:7880 && exit 0; sleep 1; done
           exit 1
 
-      - name: End-to-end and security tests
+      - name: End-to-end, security and push tests
         run: SCREENSHOTS=screenshots npm test
         env:
           BASE: http://localhost:3000

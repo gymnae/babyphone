@@ -1,7 +1,6 @@
 // Shared UI: screens, sheets, toast, the alarm overlay and the pairing QR code.
 import { t } from './i18n.js';
-import { startAlarm } from './sound.js';
-import { pairLink } from './store.js';
+import { startAlarm, chime } from './sound.js';
 
 export const $ = sel => document.querySelector(sel);
 
@@ -72,21 +71,123 @@ function renderAlarm() {
     box.querySelector('button')?.focus();
 }
 
-// ---------- Pairing QR ----------
+// ---------- Adding a device: QR code, then approval ----------
 let qrModule = null;
-export async function showPairSheet(key) {
-    qrModule ||= await import('./vendor/qrcode.mjs');
-    const link = pairLink(key);
+let invite = null;
+
+function qrSvg(text) {
     const qr = qrModule.qrcode(0, 'M');
-    qr.addData(link);
+    qr.addData(text);
     qr.make();
     const n = qr.getModuleCount();
     let d = '';
     for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (qr.isDark(r, c)) d += `M${c + 2} ${r + 2}h1v1h-1z`;
-    $('#pair-qr').innerHTML = `<svg viewBox="0 0 ${n + 4} ${n + 4}" shape-rendering="crispEdges" role="img" aria-label="QR code"><path fill="#1d1b33" d="${d}"/></svg>`;
-    const copy = $('#btn-pair-copy');
-    copy.onclick = async () => {
+    return `<svg viewBox="0 0 ${n + 4} ${n + 4}" shape-rendering="crispEdges" role="img" aria-label="QR code"><path fill="#1d1b33" d="${d}"/></svg>`;
+}
+
+export async function showPairSheet() {
+    qrModule ||= await import('./vendor/qrcode.mjs');
+    const { Invite } = await import('./pair.js');
+    const sheet = $('#pair-sheet');
+    const stage = name => ['wait', 'ask', 'done'].forEach(s => { $(`#pair-${s}`).hidden = s !== name; });
+    invite?.stop();
+    invite = new Invite({
+        onRequest: ({ name, code, allow, deny }) => {
+            $('#pair-name').textContent = name;
+            $('#pair-code').textContent = code;
+            $('#btn-pair-allow').onclick = async () => {
+                await allow();
+                $('#pair-done-text').textContent = t('pairAdded', name);
+                stage('done');
+                window.dispatchEvent(new Event('family-change'));
+            };
+            $('#btn-pair-deny').onclick = () => { deny(); stage('wait'); toast(t('pairDenied')); };
+            stage('ask');
+            chime();
+        },
+        onClosed: () => { if (sheet.open && !$('#pair-wait').hidden) { $('#pair-qr').innerHTML = ''; $('#pair-expired').hidden = false; } },
+    });
+    stage('wait');
+    $('#pair-expired').hidden = true;
+    $('#pair-qr').innerHTML = '';
+    openSheet(sheet);
+    const link = await invite.start();
+    $('#pair-qr').innerHTML = qrSvg(link);
+    $('#pair-qr').dataset.link = link;
+    $('#btn-pair-copy').onclick = async () => {
         try { await navigator.clipboard.writeText(link); toast(t('copied')); } catch { prompt('', link); }
     };
-    openSheet($('#pair-sheet'));
+    const current = invite;
+    sheet.addEventListener('close', () => current.stop(), { once: true });
+}
+
+// ---------- The device list (in both settings sheets) ----------
+function ago(ts) {
+    if (!ts) return t('devNeverSeen');
+    return t('devSeen', t('ago', Math.floor((Date.now() - ts) / 60000)));
+}
+
+/** Keeps every [data-devices] list current. family: the Family of the running station. */
+export async function wireDevices(family) {
+    const { members } = await import('./family.js');
+    const { deviceId } = await import('./store.js');
+    const render = () => {
+        const me = deviceId();
+        const online = family.online();
+        const entries = Object.entries(members()).sort(([a], [b]) => (a === me ? -1 : b === me ? 1 : 0));
+        document.querySelectorAll('[data-devices]').forEach(ul => {
+            ul.replaceChildren(...entries.map(([id, m]) => {
+                const li = document.createElement('li');
+                li.className = 'device';
+                li.dataset.id = id;
+                const icon = m.role === 'baby' ? 'i-moon' : m.role === 'parent' ? 'i-ear' : 'i-parent';
+                li.innerHTML = `<svg class="icon" aria-hidden="true"><use href="#${icon}"/></svg><span class="device-text"><strong></strong><span class="device-state"></span></span>`;
+                li.querySelector('strong').textContent = m.name;
+                const state = id === me ? t('devThis') : online.has(id) ? t('devOnline') : ago(m.seen);
+                li.querySelector('.device-state').textContent = state;
+                li.classList.toggle('online', id === me || online.has(id));
+                const btn = document.createElement('button');
+                btn.className = 'btn btn-small';
+                if (id === me) {
+                    btn.textContent = t('devRename');
+                    btn.onclick = async () => {
+                        const { setMyName, myName } = await import('./family.js');
+                        const name = prompt(t('devRenamePrompt'), myName());
+                        if (name === null) return;
+                        setMyName(name);
+                        family.announce(true);
+                        render();
+                    };
+                } else {
+                    btn.textContent = t('devRemove');
+                    btn.classList.add('btn-danger-quiet');
+                    btn.onclick = async () => {
+                        if (!confirm(t('devRemoveConfirm', m.name))) return;
+                        btn.disabled = true;
+                        try {
+                            await family.remove(id);
+                            toast(t('devRemoved', m.name), 5000);
+                        } catch (e) {
+                            toast(t(e.message === 'offline' ? 'devRemoveOffline' : 'connectFailed'), 5000);
+                            btn.disabled = false;
+                        }
+                    };
+                }
+                li.append(btn);
+                return li;
+            }));
+        });
+    };
+    window.addEventListener('family-change', render);
+    setInterval(() => { if (document.querySelector('dialog[open] [data-devices]')) render(); }, 15_000);
+    render();
+    return render;
+}
+
+// ---------- This phone is no longer part of the family ----------
+export function showGone(kind) {
+    $('#gone-title').textContent = t(kind === 'removed' ? 'goneRemovedTitle' : 'goneRetiredTitle');
+    $('#gone-text').textContent = t(kind === 'removed' ? 'goneRemovedText' : 'goneRetiredText');
+    document.querySelectorAll('dialog[open]').forEach(d => d.close());
+    showScreen('screen-gone');
 }

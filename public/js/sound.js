@@ -34,6 +34,7 @@ export class NoiseGate {
         this.peak = 0;
         this.onOpen = onOpen;
         this.onClose = onClose;
+        this.relearnUntil = 0;
         this.timer = setInterval(() => this.tick(), 100);
     }
 
@@ -50,7 +51,10 @@ export class NoiseGate {
 
         // Learn the background: fall quickly to quieter levels, rise very slowly, and never
         // learn from loud moments, so long crying does not become the "new normal".
+        // While relearning (our own sleep sound just got louder), rise quickly too, and do not open.
+        const relearning = Date.now() < this.relearnUntil;
         if (db < this.floor) this.floor = Math.max(-90, this.floor * 0.8 + db * 0.2);
+        else if (relearning) this.floor = this.floor * 0.8 + db * 0.2;
         else if (db < this.thresholdDb) this.floor = this.floor * 0.9995 + db * 0.0005;
 
         const level = Math.min(1, Math.max(0, (db + 70) / 60));
@@ -59,7 +63,7 @@ export class NoiseGate {
 
         // Loud in at least 2 of the last 4 frames (400 ms): a single click or knock does not count.
         const now = Date.now();
-        this.history = ((this.history << 1) | (db > this.thresholdDb ? 1 : 0)) & 0b1111;
+        this.history = relearning ? 0 : ((this.history << 1) | (db > this.thresholdDb ? 1 : 0)) & 0b1111;
         const loud = popcount(this.history) >= 2;
         if (loud) this.lastLoud = now;
         if (!this.open && loud) {
@@ -69,6 +73,14 @@ export class NoiseGate {
             this.open = false;
             this.onClose?.();
         }
+    }
+
+    /**
+     * The room is about to get steadily louder for a known reason (the baby station's own sleep
+     * sound): for `ms`, take the new level as background instead of opening.
+     */
+    relearn(ms) {
+        this.relearnUntil = Math.max(this.relearnUntil, Date.now() + ms);
     }
 
     /** Highest level since the last call, 0..1. */

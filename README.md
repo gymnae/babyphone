@@ -3,7 +3,7 @@
 [![Test](https://github.com/gymnae/babyphone/actions/workflows/test.yml/badge.svg)](https://github.com/gymnae/babyphone/actions/workflows/test.yml)
 [![Docker image](https://github.com/gymnae/babyphone/actions/workflows/docker.yml/badge.svg)](https://github.com/gymnae/babyphone/actions/workflows/docker.yml)
 
-**Two phones, one QR code, no account.** A self-hosted babyphone on top of LiveKit, built the same way as schnackn: vanilla JS, a small Node server, and the LiveKit client served from your own server.
+**Two phones, one QR code, one tap to allow, no account.** A self-hosted babyphone on top of LiveKit, built the same way as schnackn: vanilla JS, a small Node server, and the LiveKit client served from your own server.
 
 | Baby station at night | Baby station, OK to get up | Parent station | The child calls |
 |---|---|---|---|
@@ -17,17 +17,23 @@
 - **Wake-up clock for the child.** A moon while it is sleep time, a sunrise 15 minutes before, and a smiling sun when it is OK to get up. Set it as a nightly schedule or as a one-off nap ("sun in 1 h").
 - **Power nap alarm for parents** (10 min to 1 h, +5 min snooze), so a short rest does not turn into a long one.
 - **Alarms that matter:** no heartbeat from the baby station for 15 s, the child pressed the "call me" heart, baby phone battery low.
+- **Notifications with the page closed** (opt-in): sound, the child's call, and "baby station offline", which the server notices by itself. On iPhone this needs the app on the Home Screen.
+- **Night picture:** fewer frames with longer exposure on the baby station and an optional dim red light from its screen; the parent phone smooths and brightens the picture.
+- **Sleep sound:** pink or brown noise from the baby station, started from either phone, with volume and a timer that fades it out. It gets quieter while you talk to your child, and the baby station's sound detection takes it as background.
+- **Devices you can see and remove.** Adding a phone needs a tap on a family phone after comparing a 4-digit code. Removing one gives everyone else a new key.
 - **Kid-friendly baby screen:** a calm sky, one big heart to call mum or dad, and settings behind a 2-second hold so little hands cannot stop it.
 - **Sound history:** a 3-hour strip that shows when there was sound, stored only on the parent's phone.
 - English and German, picked from the browser language. Installable as an app (PWA).
 
 ## Privacy
 
-- The first device creates a random 128-bit **family key**. Other devices get it by QR code, in the URL fragment (`/#pair=…`), which browsers never send to a server.
+- The first device creates a random 128-bit **family key**. It never appears in a QR code or link. To add a phone, a family phone shows a **one-time code** (`/#join=…`, in the URL fragment, which browsers never send to a server). Both phones then show the same 4 digits, and only after someone taps "Allow" does the family phone send the key, encrypted for that one phone. A screenshot of the code is useless without that tap and expires when the sheet is closed.
+- Every phone has its own key pair. **Removing a phone** creates a new family key, encrypted separately for each remaining phone, so the removed one cannot read it. The old room is then closed and refused by the server; phones that were off at that moment are told to be added again.
 - **All audio and video is end-to-end encrypted** with the key (LiveKit E2EE), so neither this server nor the LiveKit server can listen in. Data messages are additionally sealed with AES-GCM under a key derived from the family key.
 - **Being in the room is not enough.** Devices only trust each other after proving the key: unencrypted tracks and messages that are not sealed with the key are ignored, and messages carry a sequence number and timestamp against replays. Someone who gets into the room without the key cannot talk to your child, control the baby station or fake an "all quiet".
 - To get a token, a phone proves it knows the key (it sends a hash of it). The server hashes that once more for the room name, so a room name seen on the LiveKit server cannot be used to join.
-- The server stores nothing: no database, no accounts, no logs of content. Settings live in each phone's localStorage.
+- The server keeps no content, no accounts and no family keys. Settings live on each phone. In `DATA_DIR` it keeps a small file with hashes of retired rooms, the push subscriptions of parent phones that turned notifications on, and its own push signing keys.
+- **Push notifications** carry only the kind ("sound", "call", "offline") and a time, encrypted to the phone. The push service of the phone's browser (Google, Apple, Mozilla, Microsoft) sees when a notification is sent, not what it says. The server sees the same timing, which it already knows from the token requests. Without notifications turned on, nothing of this happens.
 
 ## Run it
 
@@ -41,6 +47,7 @@ LIVEKIT_URL=wss://livekit.example.com LIVEKIT_API_KEY=… LIVEKIT_API_SECRET=…
 docker run -d --name babyphone --restart unless-stopped -p 3000:3000 \
   -e LIVEKIT_URL="wss://livekit.example.com" \
   -e LIVEKIT_API_KEY="…" -e LIVEKIT_API_SECRET="…" \
+  -v babyphone-data:/app/data \
   ghcr.io/gymnae/babyphone:latest
 ```
 
@@ -52,6 +59,9 @@ Or build it yourself with `docker build -t babyphone .`.
 | `LIVEKIT_API_KEY` / `LIVEKIT_API_SECRET` | required | LiveKit API credentials. The server refuses to start without them (except with `--dev`) |
 | `PORT` | `3000` | HTTP port |
 | `TRUST_PROXY` | `loopback` | Address or network of your reverse proxy, e.g. `172.16.0.0/12` for a Docker network. See below |
+| `DATA_DIR` | `./data` (`/app/data` in Docker) | Where the server keeps retired rooms, push subscriptions and push keys. Mount a volume here |
+| `LIVEKIT_HTTP_URL` | from `LIVEKIT_URL` | LiveKit API URL, to close retired rooms and see whether a baby station is online |
+| `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` | generated | Push signing keys. Generated on first start and kept in `DATA_DIR`; changing them breaks existing subscriptions |
 
 Serve it over HTTPS: browsers only allow the microphone, camera and encryption on secure pages (or `localhost`).
 
@@ -69,6 +79,7 @@ Serve it over HTTPS: browsers only allow the microphone, camera and encryption o
       }
   }
   ```
+- **Keep `DATA_DIR` on a volume.** Without it, a container update forgets retired rooms (a removed phone's old key would get a token for its empty old room again; it still cannot reach the family) and push subscriptions (parents have to reopen the app once).
 - **Sharing LiveKit with other apps** works, but those apps must not hand out tokens for rooms starting with `bp-` and must not publish room names. Encryption still protects content if they do, but strangers could fill the room (8 participants at most) or keep the baby station busy.
 - Use HTTPS with HSTS at the proxy. The app sets a strict Content-Security-Policy, `frame-ancestors 'none'` and related headers itself.
 
@@ -77,32 +88,45 @@ Serve it over HTTPS: browsers only allow the microphone, camera and encryption o
 ```bash
 docker run --rm --network host livekit/livekit-server --dev --bind 127.0.0.1   # LiveKit dev server
 npm install && npm run dev                                                      # app on :3000 with the dev keys
-npm test                                                                        # end-to-end and security tests
+npm test                                                                        # end-to-end, security and push tests
 ```
 
 The LiveKit dev server uses publicly known keys, so keep it on `127.0.0.1`.
 
-`npm test` runs two suites in headless Chromium:
-- **End to end** (`test/e2e.mjs`): a baby station and a parent station with a cry-like fake microphone. Pairing, encryption, voice activation, live listening, picture, video call, talk-back, the wake-up clock, the child's call, the power-nap alarm, settings sync, the connection-lost alarm, and no Content-Security-Policy violations.
-- **Security** (`test/security.mjs`): intruders without the family key, one who only knows the room name, one in the room without encryption, one with the wrong key. They must not get into the room, be heard by the child, change settings or suppress the connection-lost alarm with fake heartbeats. Also checks headers, token claims and the room size limit.
+`npm test` runs three suites in headless Chromium:
+- **End to end** (`test/e2e.mjs`): a baby station and a parent station with a cry-like fake microphone. Pairing with approval, encryption, voice activation, live listening, picture, night picture, sleep sound (pink and brown measured, not mistaken for the child, ducking, timer), video call, talk-back, the wake-up clock, the child's call, the power-nap alarm, settings sync, adding a second parent phone and removing it again, the connection-lost alarm, and no Content-Security-Policy violations.
+- **Security** (`test/security.mjs`): intruders without the family key: one with a leaked pairing code (needs approval, gets nothing when denied, code works once), one who only knows the room name, one in the room without encryption, one with the wrong key, a removed phone that kept the old key, and a phone that was off during the removal. They must not get into the room, be heard by the child, change settings, get the new key or suppress the connection-lost alarm with fake heartbeats. Also checks headers, token claims and the room size limit.
+- **Push** (`test/push.mjs`): plays the push service with a local receiver and decrypts what arrives. Sound, the child's call, "offline" when the baby station disappears (not when it is stopped), "back online", one push per minute during a long cry, only known push services as targets, retired rooms, and the service worker's notifications.
 
-Install a browser with `npx playwright-core install chromium` or point `CHROMIUM` at one; `SCREENSHOTS=dir` saves screenshots. The security test talks to the LiveKit API (`LIVEKIT_HTTP_URL`, default `http://127.0.0.1:7880`, dev keys). Both run on every push in GitHub Actions.
+The push test needs the server started with `PUSH_EXTRA_ORIGINS=http://127.0.0.1:3999 PUSH_WATCH_MS=1000 PUSH_LOST_MS=4000`. Turning notifications on in a real browser needs the browser's push service, which headless Chromium does not have, so that one step is tested by hand.
+
+Install a browser with `npx playwright-core install chromium` or point `CHROMIUM` at one; `SCREENSHOTS=dir` saves screenshots. The security test talks to the LiveKit API (`LIVEKIT_HTTP_URL`, default `http://127.0.0.1:7880`, dev keys). All three run on every push in GitHub Actions.
 
 ## Project layout
 
 ```
-server.js            token endpoint + static files (stores nothing)
+server.js            tokens, retiring rooms, push endpoints, static files
+datastore.js         the one small file the server keeps (DATA_DIR)
+push.js              push notifications and the "baby station offline" watchdog
 public/index.html    all screens
 public/css/app.css   styles
 public/js/app.js     pairing, role choice, start
 public/js/link.js    LiveKit connection, E2EE, reconnects, data messages
+public/js/family.js  device keys, the device list, removing a device (new key)
+public/js/pair.js    adding a device: one-time code, 4-digit check, approval
+public/js/push.js    push subscription (parents), push requests (baby station)
+public/js/night-view.js  brightened, smoothed night picture on the parent phone
+public/sw.js         service worker: push notifications
 public/js/baby.js    baby station: noise gate, camera, sky, the heart
 public/js/parent.js  parent station: status, controls, alarms, power nap
 public/js/sound.js   noise gate and alarm tones (Web Audio)
+public/js/noise.js   sleep sound: pink and brown noise
 public/js/sky.js     wake-up clock phases
 public/js/i18n.js    English and German
 test/e2e.mjs         end-to-end test
 test/security.mjs    security regression test
+test/push.mjs        push notification test
+test/helpers.mjs     shared: pairing with approval, the cry signal
 ```
 
 ## License
@@ -111,4 +135,4 @@ test/security.mjs    security regression test
 
 ## Known limits of this draft
 
-See [design.md](design.md). The most important one: **phone browsers pause pages in the background**, so the parent page has to stay open (it keeps the screen awake and has a dim mode). Reliable alerts with a locked screen need a thin native shell, which is the next step.
+See [design.md](design.md). The most important one: **phone browsers pause pages in the background**. With notifications on, you still get sound, call and "offline" alerts with the page closed, but listening live needs the page open (it keeps the screen awake and has a dim mode). Continuous listening with a locked screen needs a thin native shell.

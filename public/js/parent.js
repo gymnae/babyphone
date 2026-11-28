@@ -4,7 +4,10 @@ import { Link, keepAwake } from './link.js';
 import { unlockAudio, startAlarm, chime } from './sound.js';
 import { store } from './store.js';
 import { t, fmtTime } from './i18n.js';
-import { $, showScreen, openSheet, showPairSheet, raiseAlarm, clearAlarm, hasAlarm, toast } from './ui.js';
+import { $, showScreen, openSheet, showPairSheet, raiseAlarm, clearAlarm, hasAlarm, toast, wireDevices, showGone } from './ui.js';
+import { Family } from './family.js';
+import { pushSupported, needsHomeScreen, registerPush, unregisterPush } from './push.js';
+import { NightView } from './night-view.js';
 
 const LOST_AFTER_MS = 15_000;     // no heartbeat for this long = alarm
 const TIMELINE_MS = 3 * 3600_000; // sound history shown
@@ -12,7 +15,8 @@ const TIMELINE_MS = 3 * 3600_000; // sound history shown
 const CALL_CAM = { facingMode: 'user', resolution: { width: 960, height: 540, frameRate: 24 } };
 const CALL_PUB = { simulcast: false, videoEncoding: { maxBitrate: 900_000, maxFramerate: 24 } };
 
-let link;
+let link, family, nightView;
+let pushFor = null;               // the room proof this phone's push subscription is registered for
 let baby = null;                  // last state message from the baby station
 let lastBeat = 0;
 let everSeen = false;
@@ -28,22 +32,18 @@ export async function startParent(key) {
     unlockAudio();
     episodes = store.get('episodes', []).filter(ep => (ep.e || Date.now()) > Date.now() - 12 * 3600_000);
 
-    link = new Link({ key, role: 'parent' });
-    link.on('status', onLinkStatus)
-        .on('connected', onConnected)
-        .on('data', onData)
-        .on('track', onTrack)
-        .on('muted', renderMedia)
-        .on('participants', () => { sayHello(); renderMedia(); })
-        .on('playback', ok => { if (!ok) toast(t('tapToHear'), 5000); })
-        .on('encryption-error', () => toast(t('keyMismatch'), 8000))
-        .on('clock-skew', () => toast(t('clockSkew'), 8000))
-        .on('rejected', (p, why) => console.warn('ignored', p.identity, why));
+    family = new Family({ onRekey: newKey => switchLink(newKey), onRemoved: kind => leave(kind) });
+    link = makeLink(key);
+    nightView = new NightView($('#baby-video'), $('#baby-night'));
 
     showScreen('screen-parent');
     keepAwake();
     setupMediaSession();
-    wireParentUi(key);
+    wireParentUi();
+    wireDevices(family);
+    if (localStorage.getItem('babyphone.debug') === '1') {
+        window.__parent = { get link() { return link; }, get family() { return family; }, get nightView() { return nightView; } };
+    }
     render();
     setInterval(watchdog, 1000);
     setInterval(sayHello, 5000);
@@ -57,6 +57,57 @@ export async function startParent(key) {
     }, { passive: true });
 
     await link.start();
+}
+
+function makeLink(key) {
+    const l = new Link({ key, role: 'parent' });
+    l.on('status', onLinkStatus)
+        .on('connected', onConnected)
+        .on('data', onData)
+        .on('track', onTrack)
+        .on('muted', renderMedia)
+        .on('participants', () => { sayHello(); renderMedia(); })
+        .on('playback', ok => { if (!ok) toast(t('tapToHear'), 5000); })
+        .on('encryption-error', () => toast(t('keyMismatch'), 8000))
+        .on('clock-skew', () => toast(t('clockSkew'), 8000))
+        .on('retired', () => leave('retired'))
+        .on('rejected', (p, why) => console.warn('ignored', p.identity, why));
+    family.attach(l);
+    return l;
+}
+
+// A device was removed: the family moved to a new key, and so do we.
+async function switchLink(key) {
+    const old = link;
+    babyP = null;
+    link = makeLink(key);
+    lastBeat = Date.now();             // a short gap while switching is not "connection lost"
+    await old.stop();
+    await link.start();
+}
+
+async function leave(kind) {
+    if (pushFor) await unregisterPush(pushFor);
+    await link.stop();
+    clearAlarm('lost');
+    showGone(kind);
+}
+
+// ---------- Push (this page closed or in the background) ----------
+async function syncPush() {
+    const want = prefs.notify && pushSupported() && window.Notification?.permission === 'granted';
+    if (want && link.auth && pushFor !== link.auth) {
+        try {
+            await registerPush(link.auth);
+            pushFor = link.auth;
+        } catch (e) {
+            console.warn('push', e);
+            toast(t('notifyFailed'), 6000);
+        }
+    } else if (!want && pushFor) {
+        await unregisterPush(pushFor);
+        pushFor = null;
+    }
 }
 
 // ---------- Connection ----------
@@ -76,6 +127,7 @@ function sayHello() {
 
 async function onConnected() {
     sayHello();
+    syncPush();
     // After a full reconnect our own tracks are gone: bring back what was on.
     const lp = link.room.localParticipant;
     if (talking || calling) await lp.setMicrophoneEnabled(true).catch(() => {});
@@ -139,7 +191,8 @@ function saveEpisodes() {
 function onNoise() {
     if (!openEpisode()) startEpisode();
     if (prefs.vibrate) navigator.vibrate?.([200, 100, 200]);
-    if (prefs.notify && document.visibilityState !== 'visible') notify(t('notifySound'));
+    // With push, the service worker shows this one (once, not twice).
+    if (prefs.notify && !pushFor && document.visibilityState !== 'visible') notify(t('notifySound'));
     const dot = $('#dim-dot');
     dot.animate([{ transform: 'scale(1)' }, { transform: 'scale(3)' }, { transform: 'scale(1)' }], { duration: 900 });
 }
@@ -153,7 +206,7 @@ async function notify(text) {
 }
 
 function onKidCall() {
-    if (prefs.notify && document.visibilityState !== 'visible') notify(t('alarmCallTitle'));
+    if (prefs.notify && !pushFor && document.visibilityState !== 'visible') notify(t('alarmCallTitle'));
     raiseAlarm('call', {
         title: t('alarmCallTitle'), text: t('alarmCallText'),
         actions: [
@@ -209,6 +262,9 @@ function renderMedia() {
     } else {
         wrap.hidden = true;
     }
+    // The night view only while the night picture is on (and not in a call, which is daylight).
+    if (!wrap.hidden && baby?.set?.night && !calling) nightView.start();
+    else nightView.stop();
     const self = link?.room?.localParticipant.getTrackPublication(LivekitClient.Track.Source.Camera);
     const selfEl = $('#self-video');
     if (calling && self?.track) { self.track.attach(selfEl); selfEl.hidden = false; }
@@ -299,6 +355,14 @@ function syncControls(s) {
     set('#clock-wake', 'value', s.clock?.wake || '06:30');
     set('#light-glow', 'checked', s.light !== 'dark');
     set('#call-btn', 'checked', s.callBtn !== false);
+    set('#night-on', 'checked', !!s.night);
+    set('#red-light', 'checked', s.redLight !== false);
+    const noise = s.noise || 'off';
+    document.querySelectorAll('#noise-chips [data-noise]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.noise === noise)));
+    document.querySelectorAll('#noise-timer [data-noise-min]').forEach(b => b.setAttribute('aria-pressed', String(Number(b.dataset.noiseMin) === (s.noiseMin ?? 60))));
+    if (!noiseDragging) set('#noise-vol', 'value', String(s.noiseVol ?? 0.4));
+    $('#noise-state').textContent = noise === 'off' ? '' : s.noiseUntil ? t('noiseUntil', fmtTime(new Date(s.noiseUntil))) : t('noiseOn');
+    if (nightView && (!!s.night) !== nightView.active) renderMedia();
     if (!sensDragging) set('#sens', 'value', String(s.sens ?? 0.5));
     const nap = s.nap && s.nap > Date.now() ? s.nap : 0;
     $('#kid-nap-state').textContent = nap ? t('kidNapUntil', fmtTime(new Date(nap))) : '';
@@ -365,8 +429,9 @@ function setupMediaSession() {
 
 // ---------- Wiring ----------
 let sensDragging = false;
+let noiseDragging = false;
 
-function wireParentUi(key) {
+function wireParentUi() {
     $('#act-live').addEventListener('click', () => setBaby({ mode: baby?.set?.mode === 'live' ? 'auto' : 'live' }));
     $('#act-cam').addEventListener('click', () => setBaby({ camera: !baby?.set?.camera }));
     $('#act-talk').addEventListener('click', () => setTalk(!talking));
@@ -388,6 +453,19 @@ function wireParentUi(key) {
     });
     $('#light-glow').addEventListener('change', e => setBaby({ light: e.target.checked ? 'glow' : 'dark' }));
     $('#call-btn').addEventListener('change', e => setBaby({ callBtn: e.target.checked }));
+    $('#night-on').addEventListener('change', e => setBaby({ night: e.target.checked }));
+    $('#red-light').addEventListener('change', e => setBaby({ redLight: e.target.checked }));
+    $('#noise-chips').addEventListener('click', e => {
+        const btn = e.target.closest('[data-noise]');
+        if (btn) setBaby({ noise: btn.dataset.noise });
+    });
+    $('#noise-timer').addEventListener('click', e => {
+        const btn = e.target.closest('[data-noise-min]');
+        if (btn) setBaby({ noiseMin: Number(btn.dataset.noiseMin) });
+    });
+    const noiseVol = $('#noise-vol');
+    noiseVol.addEventListener('pointerdown', () => { noiseDragging = true; });
+    noiseVol.addEventListener('change', () => { noiseDragging = false; setBaby({ noiseVol: Number(noiseVol.value) }); });
 
     const sens = $('#sens');
     sens.addEventListener('pointerdown', () => { sensDragging = true; });
@@ -396,7 +474,8 @@ function wireParentUi(key) {
     $('#btn-dim').addEventListener('click', () => { $('#dim').hidden = false; });
     $('#dim').addEventListener('click', () => { $('#dim').hidden = true; });
 
-    $('#btn-parent-menu').addEventListener('click', () => openSheet($('#parent-sheet')));
+    $('#btn-parent-menu').addEventListener('click', () => { window.dispatchEvent(new Event('family-change')); openSheet($('#parent-sheet')); });
+    $('#notify-ios').hidden = !needsHomeScreen();
     $('#opt-vibrate').checked = prefs.vibrate;
     $('#opt-notify').checked = prefs.notify && window.Notification?.permission === 'granted';
     $('#opt-vibrate').addEventListener('change', e => { prefs.vibrate = e.target.checked; store.set('parentPrefs', prefs); });
@@ -407,10 +486,16 @@ function wireParentUi(key) {
         }
         prefs.notify = e.target.checked;
         store.set('parentPrefs', prefs);
+        syncPush();
     });
-    $('#btn-parent-add').addEventListener('click', () => showPairSheet(key));
+    $('#btn-parent-add').addEventListener('click', () => showPairSheet());
     $('#btn-parent-test').addEventListener('click', () => { const stop = startAlarm('lost'); setTimeout(stop, 2500); });
-    $('#btn-parent-stop').addEventListener('click', async () => { await link.stop(); location.reload(); });
+    $('#btn-parent-stop').addEventListener('click', async () => {
+        // Stopped listening: no more pushes to this phone.
+        if (pushFor) await unregisterPush(pushFor);
+        await link.stop();
+        location.reload();
+    });
 
     renderTimeline();
     tickNap();

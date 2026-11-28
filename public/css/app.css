@@ -74,7 +74,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .lead { color: var(--text-2); font-size: 1.05rem; margin: 10px 0 24px; }
 .error { color: var(--rose); }
 
-input[type=url], input[type=time] {
+input[type=url], input[type=time], input#join-name {
     font: inherit; font-size: 1rem; color: var(--text);
     background: var(--card-2); border: 2px solid transparent; border-radius: var(--r-s);
     min-height: var(--tap); padding: 0 14px; width: 100%;
@@ -244,7 +244,7 @@ dialog.sheet::backdrop { background: rgb(10 8 25 / .6); backdrop-filter: blur(4p
     min-height: 44px; padding: 0 16px; border: 0; border-radius: 999px;
     background: var(--card-2); color: var(--text); font-weight: 600;
 }
-.pill:active { background: var(--peach); color: var(--on-accent); }
+.pill:active, .pill[aria-pressed=true] { background: var(--peach); color: var(--on-accent); }
 .pill-quiet { background: transparent; color: var(--text-2); box-shadow: inset 0 0 0 2px var(--card-2); }
 .countdown { font-size: 3rem; font-weight: 700; margin: 6px 0 0; font-variant-numeric: tabular-nums; color: var(--sun); }
 .time-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 6px 0; }
@@ -356,3 +356,33 @@ dialog.sheet::backdrop { background: rgb(10 8 25 / .6); backdrop-filter: blur(4p
 @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { animation: none !important; transition-duration: .01ms !important; }
 }
+
+/* ---------- Devices and pairing ---------- */
+.hint.warn { color: var(--sun); }
+.field { display: grid; gap: 8px; text-align: left; color: var(--text-2); margin: 16px 0; }
+.pair-code {
+    font-size: 2.6rem; font-weight: 800; letter-spacing: .35em; text-align: center; margin: 14px 0;
+    font-variant-numeric: tabular-nums; color: var(--peach);
+}
+.pair-done { text-align: center; }
+#pair-ask .row .btn { flex: 1; }
+.device-list { list-style: none; padding: 0; margin: 0 0 12px; display: grid; gap: 6px; }
+.device {
+    display: flex; align-items: center; gap: 12px; padding: 10px 12px;
+    background: var(--card-2); border-radius: var(--r-s);
+}
+.device .icon { width: 22px; height: 22px; color: var(--text-3); flex: none; }
+.device.online .icon { color: var(--mint); }
+.device-text { display: grid; flex: 1; min-width: 0; }
+.device-text strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.device-state { color: var(--text-3); font-size: .85rem; }
+.btn-small { min-height: 40px; padding: 0 14px; font-size: .9rem; }
+.btn-danger-quiet { color: var(--rose); background: transparent; }
+
+/* ---------- Night picture ---------- */
+.video-wrap .night-view { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+.video-wrap .night-view[hidden] { display: none; }
+/* On the baby station: the screen itself as a dim red lamp, below the child's heart button. */
+.red-light { position: fixed; inset: 0; background: #7a1206; z-index: 1; pointer-events: none; }
+.red-light[hidden] { display: none; }
+.baby .kid-call, .baby .hold-lock, .baby .baby-call, .baby .baby-offline, .baby .talk-waves { z-index: 2; }
