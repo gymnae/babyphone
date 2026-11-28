@@ -100,7 +100,7 @@ The LiveKit dev server uses publicly known keys, so keep it on `127.0.0.1`.
 
 The push test needs the server started with `PUSH_EXTRA_ORIGINS=http://127.0.0.1:3999 PUSH_WATCH_MS=1000 PUSH_LOST_MS=4000`. Turning notifications on in a real browser needs the browser's push service, which headless Chromium does not have, so that one step is tested by hand.
 
-Install a browser with `npx playwright-core install chromium` or point `CHROMIUM` at one; `SCREENSHOTS=dir` saves screenshots. The security test talks to the LiveKit API (`LIVEKIT_HTTP_URL`, default `http://127.0.0.1:7880`, dev keys). All three run on every push in GitHub Actions.
+Install a browser with `npx playwright-core install chromium` or point `CHROMIUM` at one (a full Chromium: Playwright's headless shell has no notifications, which the push test needs); `SCREENSHOTS=dir` saves screenshots. The security test talks to the LiveKit API (`LIVEKIT_HTTP_URL`, default `http://127.0.0.1:7880`, dev keys). All three run on every push in GitHub Actions.
 
 ## Project layout
 

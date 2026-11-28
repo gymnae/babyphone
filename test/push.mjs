@@ -50,7 +50,8 @@ async function waitFor(kind, timeout, after = 0) {
 }
 
 const browser = await chromium.launch({
-    executablePath: process.env.CHROMIUM || undefined,
+    // The full browser, not Playwright's default headless shell, which has no notifications.
+    ...(process.env.CHROMIUM ? { executablePath: process.env.CHROMIUM } : { channel: 'chromium' }),
     args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', `--use-file-for-fake-audio-capture=${cryWav()}`,
         '--autoplay-policy=no-user-gesture-required', '--no-sandbox'],
 });
@@ -143,7 +144,8 @@ try {
     await deliver({ k: 'lost', t: Date.now() });
     await sleep(1000);
     await page.goto(BASE);
-    const offline = await shown();
+    let offline = [];
+    for (let i = 0; i < 25 && !offline.length; i++) { offline = await shown(); if (!offline.length) await sleep(200); }
     assert.deepEqual(offline, [{ title: 'Baby station offline', tag: 'bp-lost', urgent: true }], JSON.stringify(offline));
     // With the page open, the page alarms itself: "back" clears "offline" and leaves nothing behind.
     await deliver({ k: 'back', t: Date.now() });
