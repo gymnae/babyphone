@@ -80,6 +80,7 @@ export async function startBaby(key) {
 
     showScreen('screen-baby');
     keepAwake();
+    fitSky();
     navigator.getBattery?.().then(b => { battery = b; }).catch(() => {});
     wireBabyUi();
     wireDevices(family);
@@ -148,6 +149,13 @@ async function acquireMic() {
             if (link?.auth) askPush(link.auth, 'noise');    // for parent phones in the background
         },
         onClose: () => { applyGate(); if (settings.mode === 'auto') link?.send('bp.event', { e: 'quiet' }); },
+        // Crying is reported in every mode: it is the one sound parents must not miss.
+        onCry: () => {
+            link?.send('bp.event', { e: 'cry' });
+            if (link?.auth) askPush(link.auth, 'cry');
+            sendState();
+        },
+        onCalm: () => { link?.send('bp.event', { e: 'calm' }); sendState(); },
     });
     gate.sensitivity = settings.sens;
     // The system can take the microphone away (a phone call): get it back.
@@ -345,6 +353,9 @@ function sendState() {
     link.send('bp.state', {
         l: +(gate?.takePeak() ?? 0).toFixed(3),
         th: +(gate?.thresholdLevel ?? 0).toFixed(3),
+        lv: gate?.takeLevels() ?? [],          // dB above the background, every 100 ms
+        thr: gate?.thresholdAbove ?? 0,        // where the gate opens, on the same scale
+        cry: !!gate?.crying,
         open: !!micPub?.track && !micPub.track.isMuted,
         gate: !!gate?.open,
         cam: !!camPub?.track && !camPub.isMuted,
@@ -356,6 +367,20 @@ function sendState() {
 }
 
 // ---------- The child's screen ----------
+// The art is drawn for portrait (400 × 800) and extends past it on all sides. Lying on its side
+// (or on a laptop) the frame widens, so moon, sun and hills stay in view at any shape.
+function fitSky() {
+    const art = $('#sky-art');
+    const fit = () => {
+        // Layout size, not the on-screen box: that one swaps sides while the picture is turned.
+        const { clientWidth: width, clientHeight: height } = $('#sky');
+        if (!width || !height) return;
+        art.setAttribute('viewBox', width > height * 1.05 ? '-280 110 960 620' : '0 0 400 800');
+    };
+    new ResizeObserver(fit).observe($('#sky'));
+    fit();
+}
+
 function renderSky() {
     const sky = $('#sky');
     const phase = skyPhase(settings);

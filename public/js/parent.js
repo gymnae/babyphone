@@ -4,8 +4,9 @@ import { Link, keepAwake } from './link.js';
 import { unlockAudio, startAlarm, chime } from './sound.js';
 import { store } from './store.js';
 import { t, fmtTime } from './i18n.js';
-import { $, showScreen, openSheet, showPairSheet, raiseAlarm, clearAlarm, hasAlarm, toast, wireDevices, showGone } from './ui.js';
-import { Family } from './family.js';
+import { $, showScreen, openSheet, showPairSheet, raiseAlarm, updateAlarm, clearAlarm, hasAlarm, toast, wireDevices, showGone } from './ui.js';
+import { Family, members } from './family.js';
+import { Meter, ledCount, bandOf, BANDS } from './meter.js';
 import { pushSupported, needsHomeScreen, registerPush, unregisterPush } from './push.js';
 import { NightView } from './night-view.js';
 
@@ -15,8 +16,8 @@ const TIMELINE_MS = 3 * 3600_000; // sound history shown
 const CALL_CAM = { facingMode: 'user', resolution: { width: 960, height: 540, frameRate: 24 } };
 const CALL_PUB = { simulcast: false, videoEncoding: { maxBitrate: 900_000, maxFramerate: 24 } };
 
-let link, family, nightView;
-let pushFor = null;               // the room proof this phone's push subscription is registered for
+let link, family, nightView, meter;
+let pushFor = null;               // `${room proof}|all|quiet`: what this phone's push subscription is registered for
 let baby = null;                  // last state message from the baby station
 let lastBeat = 0;
 let everSeen = false;
@@ -24,8 +25,10 @@ let linkDownSince = 0;
 let talking = false;
 let calling = false;
 let lowBatteryWarned = false;
-let episodes = [];                // [{ s, e }] sound periods, kept on this device for 12 h
-const prefs = { vibrate: true, notify: false, ...store.get('parentPrefs', {}) };
+let episodes = [];                // [{ s, e, m, c }] sound periods (m: most lights, c: crying), kept 12 h
+let crying = false;               // the baby station hears crying right now
+let cryStart = 0;
+const prefs = { vibrate: true, notify: false, cryAlarm: true, notifyAll: false, ...store.get('parentPrefs', {}) };
 
 export async function startParent(key) {
     if (!Link.supported()) throw new Error('noE2EE');
@@ -35,6 +38,7 @@ export async function startParent(key) {
     family = new Family({ onRekey: newKey => switchLink(newKey), onRemoved: kind => leave(kind) });
     link = makeLink(key);
     nightView = new NightView($('#baby-video'), $('#baby-night'));
+    meter = new Meter(document.querySelectorAll('[data-meter]'));
 
     showScreen('screen-parent');
     keepAwake();
@@ -42,10 +46,11 @@ export async function startParent(key) {
     wireParentUi();
     wireDevices(family);
     if (localStorage.getItem('babyphone.debug') === '1') {
-        window.__parent = { get link() { return link; }, get family() { return family; }, get nightView() { return nightView; } };
+        window.__parent = { get link() { return link; }, get family() { return family; }, get nightView() { return nightView; }, get meter() { return meter; } };
     }
     render();
     setInterval(watchdog, 1000);
+    setInterval(renderLevel, 250);
     setInterval(sayHello, 5000);
     setInterval(tickNap, 1000);
     setInterval(renderTimeline, 30_000);
@@ -87,7 +92,7 @@ async function switchLink(key) {
 }
 
 async function leave(kind) {
-    if (pushFor) await unregisterPush(pushFor);
+    if (pushFor) await unregisterPush(pushAuth());
     await link.stop();
     clearAlarm('lost');
     showGone(kind);
@@ -96,19 +101,22 @@ async function leave(kind) {
 // ---------- Push (this page closed or in the background) ----------
 async function syncPush() {
     const want = prefs.notify && pushSupported() && window.Notification?.permission === 'granted';
-    if (want && link.auth && pushFor !== link.auth) {
+    // quiet: only crying, the child's call and "offline", not every sound.
+    const kind = `${link.auth}|${prefs.notifyAll ? 'all' : 'quiet'}`;
+    if (want && link.auth && pushFor !== kind) {
         try {
-            await registerPush(link.auth);
-            pushFor = link.auth;
+            await registerPush(link.auth, { quiet: !prefs.notifyAll });
+            pushFor = kind;
         } catch (e) {
             console.warn('push', e);
             toast(t('notifyFailed'), 6000);
         }
     } else if (!want && pushFor) {
-        await unregisterPush(pushFor);
+        await unregisterPush(pushAuth());
         pushFor = null;
     }
 }
+function pushAuth() { return pushFor?.split('|')[0]; }
 
 // ---------- Connection ----------
 function onLinkStatus(status) {
@@ -151,15 +159,22 @@ function onData(topic, msg, participant, role) {
         lastBeat = Date.now();
         everSeen = true;
         if (hasAlarm('lost')) clearAlarm('lost');
+        meter.feed(msg.lv);
+        meter.setThreshold(msg.set?.mode === 'live' ? null : msg.thr);
         // Keep the history right even if an event message was missed.
         if (msg.gate && !wasOpen && !openEpisode()) startEpisode();
         if (!msg.gate && openEpisode()) endEpisode();
+        noteLevel(msg);
+        if (msg.cry && !crying) onCry();
+        else if (!msg.cry && crying) onCalm();
         checkBattery();
         render();
     } else if (topic === 'bp.event') {
         if (msg.e === 'noise') onNoise();
         else if (msg.e === 'quiet') endEpisode();
         else if (msg.e === 'call') onKidCall();
+        else if (msg.e === 'cry') onCry();
+        else if (msg.e === 'calm') onCalm();
     }
 }
 
@@ -168,6 +183,8 @@ function watchdog() {
     const babyGone = everSeen && now - lastBeat > LOST_AFTER_MS;
     const linkGone = linkDownSince && now - linkDownSince > LOST_AFTER_MS;
     if ((babyGone || linkGone) && !hasAlarm('lost')) {
+        meter.clear();
+        crying = false;                // unknown now; the next state message tells again
         raiseAlarm('lost', {
             title: t('alarmLostTitle'), text: t('alarmLostText'),
             vibrate: true,
@@ -179,7 +196,16 @@ function watchdog() {
 
 // ---------- Sounds ----------
 function openEpisode() { const last = episodes[episodes.length - 1]; return last && !last.e ? last : null; }
-function startEpisode() { episodes.push({ s: Date.now(), e: 0 }); saveEpisodes(); }
+function startEpisode() { episodes.push({ s: Date.now(), e: 0, m: 0, c: 0 }); saveEpisodes(); }
+
+/** The loudest the current sound got, and whether it was crying, for the history strip. */
+function noteLevel(msg) {
+    const ep = openEpisode();
+    if (!ep) return;
+    const m = Math.max(ep.m || 0, ...(msg.lv || []).map(ledCount));
+    const c = ep.c || (msg.cry ? 1 : 0);
+    if (m !== ep.m || c !== ep.c) { ep.m = m; ep.c = c; saveEpisodes(); }
+}
 function endEpisode() { const ep = openEpisode(); if (ep) { ep.e = Date.now(); saveEpisodes(); } }
 function saveEpisodes() {
     const cutoff = Date.now() - 12 * 3600_000;
@@ -192,9 +218,39 @@ function onNoise() {
     if (!openEpisode()) startEpisode();
     if (prefs.vibrate) navigator.vibrate?.([200, 100, 200]);
     // With push, the service worker shows this one (once, not twice).
-    if (prefs.notify && !pushFor && document.visibilityState !== 'visible') notify(t('notifySound'));
-    const dot = $('#dim-dot');
-    dot.animate([{ transform: 'scale(1)' }, { transform: 'scale(3)' }, { transform: 'scale(1)' }], { duration: 900 });
+    if (prefs.notify && prefs.notifyAll && !pushFor && document.visibilityState !== 'visible') notify(t('notifySound'));
+}
+
+// Crying: the one thing that must reach the parent. Full screen above everything (also the dim
+// screen), a repeating tone and vibration, a notification when the page is in the background,
+// and the tab title for laptops. It stays until someone answers, also after the crying stopped.
+function onCry() {
+    if (crying) return;
+    crying = true;
+    cryStart = Date.now();
+    if (!openEpisode()) startEpisode();
+    render();
+    if (!prefs.cryAlarm) return;
+    if (prefs.notify && !pushFor && document.visibilityState !== 'visible') notify(t('alarmCryTitle'));
+    clearAlarm('cry');
+    raiseAlarm('cry', {
+        title: t('alarmCryTitle'), text: t('alarmCrySince', fmtTime(new Date(cryStart))),
+        vibrate: prefs.vibrate,
+        actions: [
+            { label: t('cryListen'), primary: true, run: () => { if (baby?.set?.mode !== 'live') setBaby({ mode: 'live' }); } },
+            { label: t('answerTalk'), run: () => setTalk(true) },
+            { label: t('actCam'), run: () => { if (!baby?.set?.camera) setBaby({ camera: true }); } },
+            { label: t('cryOnIt') },
+        ],
+    });
+}
+
+function onCalm() {
+    if (!crying) return;
+    crying = false;
+    // The alarm stays until it is answered, but goes quiet and says so.
+    if (hasAlarm('cry')) updateAlarm('cry', { title: t('alarmCalmTitle'), text: t('alarmCalmText', fmtTime(new Date(cryStart)), fmtTime(new Date())), sound: false });
+    render();
 }
 
 async function notify(text) {
@@ -295,9 +351,26 @@ function heroState() {
     const lost = hasAlarm('lost') || (everSeen && Date.now() - lastBeat > LOST_AFTER_MS);
     if (lost) return 'lost';
     if (!baby || !everSeen) return 'waiting';
+    if (crying) return 'cry';
     if (baby.set?.mode === 'live' || baby.call) return 'live';
     if (baby.gate) return 'sound';
     return 'quiet';
+}
+
+const BAND_TITLE = ['stateQuiet', 'bandSoft', 'bandSound', 'bandLoud', 'bandVeryLoud'];
+
+/** Title and colour follow the meter (four times a second, between state messages). */
+function renderLevel() {
+    if (!meter) return;
+    const state = $('#hero').dataset.state;
+    const band = ['sound', 'live', 'cry'].includes(state) ? meter.recentBand() : 0;
+    $('#hero').dataset.band = BANDS[band];
+    $('#dim').dataset.band = state === 'cry' ? 'cry' : BANDS[band];
+    if (calling || talking) return;
+    let title = null;
+    if (state === 'sound') title = t(BAND_TITLE[Math.max(1, band)]);
+    else if (state === 'live') title = band ? `${t('stateLive')} · ${t(BAND_TITLE[band])}` : t('stateLive');
+    if (title && $('#hero-title').textContent !== title) $('#hero-title').textContent = title;
 }
 
 function render() {
@@ -305,11 +378,16 @@ function render() {
     const hero = $('#hero');
     hero.dataset.state = state;
     hero.style.setProperty('--lvl', baby && state !== 'lost' ? baby.l : 0);
-    const title = { waiting: t('stateWaiting'), quiet: t('stateQuiet'), sound: t('stateSound'), live: t('stateLive'), lost: t('stateLost') }[state];
+    const title = { waiting: t('stateWaiting'), quiet: t('stateQuiet'), sound: t('stateSound'), live: t('stateLive'), lost: t('stateLost'), cry: t('stateCry') }[state];
     $('#hero-title').textContent = calling ? t('callOn') : talking ? t('talkOn') : title;
+    renderLevel();
+    $('#meter-box').hidden = state === 'waiting' || state === 'lost';
+    // Alone in the family: offer to add the baby station right here.
+    $('#hero-add').hidden = !(state === 'waiting' && Object.keys(members()).length <= 1);
 
     let sub;
     if (state === 'waiting') sub = t('stateWaitingSub');
+    else if (state === 'cry') sub = t('alarmCrySince', fmtTime(new Date(cryStart)));
     else if (state === 'lost') sub = t('stateLostSub');
     else {
         const last = episodes[episodes.length - 1];
@@ -340,9 +418,8 @@ function render() {
 
     if (s) syncControls(s);
 
-    // Dim overlay
-    $('#dim-dot').style.background = `var(--${{ lost: 'rose', sound: 'sun', live: 'lilac', quiet: 'mint', waiting: 'text-3' }[state]})`;
-    $('#dim-dot').style.transform = `scale(${1 + (baby && state !== 'lost' ? baby.l : 0) * 1.5})`;
+    // Dim overlay: the lights stay, very dark, like a babyphone on the night stand.
+    $('#dim').dataset.state = state;
     const napUntil = store.get('napUntil', 0);
     $('#dim-text').textContent = napUntil ? fmtCountdown(napUntil - Date.now()) : t('dimHint');
 }
@@ -376,6 +453,7 @@ function renderTimeline() {
     track.replaceChildren(...episodes.filter(ep => (ep.e || now) > start).map(ep => {
         // Anchored on the right, so a sound that is still going shows at "now".
         const i = document.createElement('i');
+        i.className = ep.c ? 'cry' : `b-${BANDS[bandOf(ep.m || 1)]}`;
         const s = Math.max(ep.s, start);
         const e = ep.e || now;
         i.style.right = `${((now - e) / TIMELINE_MS) * 100}%`;
@@ -476,6 +554,17 @@ function wireParentUi() {
 
     $('#btn-parent-menu').addEventListener('click', () => { window.dispatchEvent(new Event('family-change')); openSheet($('#parent-sheet')); });
     $('#notify-ios').hidden = !needsHomeScreen();
+    $('#hero-add').addEventListener('click', () => showPairSheet());
+    window.addEventListener('family-change', render);
+    $('#opt-cry').checked = prefs.cryAlarm;
+    $('#opt-cry').addEventListener('change', e => {
+        prefs.cryAlarm = e.target.checked;
+        store.set('parentPrefs', prefs);
+        if (!prefs.cryAlarm) clearAlarm('cry');
+    });
+    $('#opt-notify-all').checked = prefs.notifyAll;
+    $('#opt-notify-all').addEventListener('change', e => { prefs.notifyAll = e.target.checked; store.set('parentPrefs', prefs); syncPush(); });
+    $('#notify-all-row').hidden = !prefs.notify;
     $('#opt-vibrate').checked = prefs.vibrate;
     $('#opt-notify').checked = prefs.notify && window.Notification?.permission === 'granted';
     $('#opt-vibrate').addEventListener('change', e => { prefs.vibrate = e.target.checked; store.set('parentPrefs', prefs); });
@@ -486,13 +575,14 @@ function wireParentUi() {
         }
         prefs.notify = e.target.checked;
         store.set('parentPrefs', prefs);
+        $('#notify-all-row').hidden = !prefs.notify;
         syncPush();
     });
     $('#btn-parent-add').addEventListener('click', () => showPairSheet());
     $('#btn-parent-test').addEventListener('click', () => { const stop = startAlarm('lost'); setTimeout(stop, 2500); });
     $('#btn-parent-stop').addEventListener('click', async () => {
         // Stopped listening: no more pushes to this phone.
-        if (pushFor) await unregisterPush(pushFor);
+        if (pushFor) await unregisterPush(pushAuth());
         await link.stop();
         location.reload();
     });

@@ -36,70 +36,113 @@
     <symbol id="i-battery" viewBox="0 0 24 24"><rect x="2.5" y="7" width="17" height="10" rx="2.5"/><path d="M22 10.5v3"/></symbol>
     <symbol id="i-dim" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 9 9 7 7 0 0 1-9-9Z"/></symbol>
     <symbol id="i-baby" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M9 11h.01M15 11h.01M9.5 15a3.5 3.5 0 0 0 5 0M12 3.5c-1.5 0-2 1.5-1 2.5"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4.5 4.5 0 0 0 6.4 0l3-3a4.5 4.5 0 0 0-6.4-6.4l-1 1"/><path d="M14 10a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 0 0 6.4 6.4l1-1"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
+    <symbol id="i-rotate" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.4-5.7"/><path d="M20 4v4.5h-4.5"/></symbol>
     <symbol id="i-parent" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4.5 20.5a7.5 7.5 0 0 1 15 0"/></symbol>
   </defs>
 </svg>
 
-<!-- ============ Setup: first start ============ -->
+<div id="app">
+<div id="scroller">
+
+<!-- ============ Welcome: first start ============ -->
 <main id="screen-setup" class="screen setup" hidden>
   <div class="setup-card">
     <div class="logo" aria-hidden="true">
       <svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="30" class="logo-sky"/><path class="logo-moon" d="M42 38a14 14 0 1 1-14-18 11 11 0 0 0 14 18Z"/><circle class="logo-star" cx="44" cy="18" r="2"/><circle class="logo-star" cx="50" cy="28" r="1.4"/></svg>
     </div>
-    <h1 data-i18n="appName">Babyphone</h1>
-    <p class="lead" data-i18n="setupLead">Two phones, one link. Private, encrypted end to end, no account.</p>
-
-    <div id="setup-new">
-      <button class="btn btn-primary btn-big" id="btn-create" data-i18n="setupCreate">Set up a new babyphone</button>
-      <p class="hint" data-i18n="setupJoinHint">Already set up on another phone? Open its "Add device" code and scan it with this phone's camera.</p>
-      <details class="manual">
-        <summary data-i18n="setupManual">Paste a pairing link instead</summary>
-        <form id="form-paste" class="row">
-          <label class="sr-only" for="paste-link" data-i18n="setupManual">Paste a pairing link</label>
-          <input id="paste-link" type="url" inputmode="url" autocomplete="off" placeholder="https://…/#join=…">
-          <button class="btn" type="submit" data-i18n="ok">OK</button>
-        </form>
-      </details>
+    <h1 data-i18n="welcomeTitle">Welcome to Babyphone</h1>
+    <p class="lead" data-i18n="welcomeLead">You need two devices: one stays with your child, one stays with you. Private and encrypted, no account.</p>
+    <div class="choice-list">
+      <button class="choice" id="btn-create">
+        <span class="choice-art art-new" aria-hidden="true"><svg><use href="#i-plus"/></svg></span>
+        <strong data-i18n="choiceNew">This is our first device</strong>
+        <span data-i18n="choiceNewHint">Set up a new babyphone</span>
+      </button>
+      <button class="choice" id="btn-have">
+        <span class="choice-art art-join" aria-hidden="true"><svg><use href="#i-link"/></svg></span>
+        <strong data-i18n="choiceJoin">Another device already has it</strong>
+        <span data-i18n="choiceJoinHint">Connect this one to it</span>
+      </button>
     </div>
+  </div>
+</main>
+
+<!-- ============ Joining by code (no camera, or a laptop) ============ -->
+<main id="screen-code" class="screen setup" hidden>
+  <div class="setup-card">
+    <h1 data-i18n="codeTitle">Connect to your babyphone</h1>
+    <ol class="steps">
+      <li><span class="step-n">1</span><span data-i18n="codeStep1">Take the device that already has the babyphone. Open its settings (the gear, or hold the lock on the baby station) and tap "Add a device".</span></li>
+      <li><span class="step-n">2</span><span data-i18n="codeStep2">Point this device's camera at the code that appears and tap the link.</span></li>
+      <li><span class="step-n">3</span><span data-i18n="codeStep3">No camera? Type the code shown under it here:</span></li>
+    </ol>
+    <form id="form-code" class="code-form" novalidate>
+      <label class="sr-only" for="code-input" data-i18n="codeLabel">Pairing code</label>
+      <input id="code-input" class="code-input" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" placeholder="XXXX-XXXX-XXXX" maxlength="200">
+      <button class="btn btn-primary btn-big" type="submit" data-i18n="codeBtn">Connect</button>
+    </form>
+    <p class="error" id="code-error" role="alert" data-i18n="codeBad" hidden>That code does not look right. It has 12 letters and numbers, like K7P2-M9QX-HD4A.</p>
+    <button class="btn btn-quiet" id="btn-code-back" data-i18n="back">Back</button>
   </div>
 </main>
 
 <!-- ============ Role: which device is this? ============ -->
 <main id="screen-role" class="screen setup" hidden>
   <div class="setup-card">
-    <h1 data-i18n="roleTitle">What is this phone for?</h1>
+    <p class="banner" id="role-joined" hidden><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span data-i18n="roleJoined">Connected! This device is now part of your babyphone.</span></p>
+    <p class="step-of" id="role-step" data-i18n="step1of2" hidden>Step 1 of 2</p>
+    <h1 data-i18n="roleTitle">What is this device for?</h1>
     <div class="role-grid">
       <button class="role" id="btn-role-baby">
         <span class="role-art role-art-baby" aria-hidden="true"><svg><use href="#i-moon"/></svg></span>
         <strong data-i18n="roleBaby">Baby station</strong>
         <span data-i18n="roleBabyHint">Stays next to your child, plugged in</span>
+        <em class="badge" data-i18n="recommended" hidden>Recommended</em>
       </button>
       <button class="role" id="btn-role-parent">
         <span class="role-art role-art-parent" aria-hidden="true"><svg><use href="#i-ear"/></svg></span>
         <strong data-i18n="roleParent">Parent station</strong>
         <span data-i18n="roleParentHint">Comes with you and alerts you</span>
+        <em class="badge" data-i18n="recommended" hidden>Recommended</em>
       </button>
     </div>
+    <p class="error" id="role-error" role="alert" hidden></p>
     <button class="btn btn-quiet" id="btn-role-unpair" data-i18n="unpair">Forget this babyphone</button>
   </div>
 </main>
 
-<!-- ============ Join: a new phone asks to be let in ============ -->
+<!-- ============ Set-up step 2: connect the second device ============ -->
+<main id="screen-connect" class="screen setup" hidden>
+  <div class="setup-card wide">
+    <p class="step-of" data-i18n="step2of2">Step 2 of 2</p>
+    <h1 id="connect-title"></h1>
+    <p class="lead" id="connect-lead"></p>
+    <div id="connect-slot"></div>
+    <p class="error" id="connect-error" role="alert" hidden></p>
+    <button class="btn btn-quiet" id="btn-connect-skip" data-i18n="connectSkip">Connect it later, start now</button>
+  </div>
+</main>
+
+<!-- ============ Join: a new device asks to be let in ============ -->
 <main id="screen-join" class="screen setup" hidden>
   <div class="setup-card">
     <div class="logo" aria-hidden="true">
       <svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="30" class="logo-sky"/><path class="logo-moon" d="M42 38a14 14 0 1 1-14-18 11 11 0 0 0 14 18Z"/><circle class="logo-star" cx="44" cy="18" r="2"/><circle class="logo-star" cx="50" cy="28" r="1.4"/></svg>
     </div>
-    <h1 data-i18n="joinTitle">Join a babyphone</h1>
+    <h1 data-i18n="joinTitle">Connect this device</h1>
     <form id="form-join">
-      <p class="hint" id="join-replace" data-i18n="joinReplace" hidden>This phone is part of a babyphone already. Joining replaces it.</p>
-      <label class="field"><span data-i18n="joinName">Name of this phone</span><input id="join-name" maxlength="40" autocomplete="off" required></label>
-      <button class="btn btn-primary btn-big" type="submit" id="btn-join" data-i18n="joinBtn">Ask to join</button>
+      <p class="hint warn" id="join-replace" data-i18n="joinReplace" hidden>This device is part of a babyphone already. Connecting replaces it.</p>
+      <label class="field"><span data-i18n="joinName">Name of this device</span><input id="join-name" maxlength="40" autocomplete="off" required></label>
+      <p class="hint" data-i18n="joinNameHint">So you can tell your devices apart, for example "Anna's phone" or "Old tablet".</p>
+      <button class="btn btn-primary btn-big" type="submit" id="btn-join" data-i18n="joinBtn">Connect</button>
     </form>
     <div id="join-wait" hidden>
-      <p class="lead" data-i18n="joinCheck">Check that the other phone shows the same code, then tap "Allow" there.</p>
+      <p class="lead" data-i18n="joinCheck">Now look at the other device. It shows these numbers too:</p>
       <p class="pair-code" id="join-code" aria-live="polite">····</p>
-      <p class="hint" id="join-status" data-i18n="joinWaiting">Waiting for the other phone…</p>
+      <p class="lead" data-i18n="joinCheck2">If they are the same, tap "Yes, same numbers" there.</p>
+      <p class="hint" id="join-status" data-i18n="joinWaiting">Waiting for the other device…</p>
     </div>
     <p class="error" id="join-error" role="alert" hidden></p>
     <button class="btn btn-quiet" id="btn-join-cancel" data-i18n="cancel">Cancel</button>
@@ -135,12 +178,17 @@
 <!-- ============ Baby station: the child's screen ============ -->
 <main id="screen-baby" class="screen baby" hidden>
   <div id="sky" class="sky" data-phase="night" data-light="glow">
-    <svg class="sky-art" viewBox="0 0 400 800" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+    <svg class="sky-art" id="sky-art" viewBox="0 0 400 800" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
       <g class="stars">
         <circle cx="60" cy="120" r="3"/><circle cx="140" cy="70" r="2"/><circle cx="330" cy="150" r="3"/>
         <circle cx="260" cy="60" r="2.2"/><circle cx="90" cy="260" r="2"/><circle cx="350" cy="300" r="2.4"/>
         <circle cx="200" cy="180" r="1.8"/><circle cx="30" cy="380" r="2"/><circle cx="310" cy="420" r="1.6"/>
         <circle cx="170" cy="350" r="1.4"/><circle cx="380" cy="230" r="1.6"/><circle cx="120" cy="450" r="1.8"/>
+        <!-- beyond the portrait frame: landscape, tablets, laptops -->
+        <circle cx="-60" cy="180" r="2.6"/><circle cx="-160" cy="250" r="1.8"/><circle cx="-230" cy="150" r="2"/><circle cx="-110" cy="380" r="2.2"/>
+        <circle cx="-210" cy="460" r="1.6"/><circle cx="-30" cy="520" r="1.8"/><circle cx="470" cy="190" r="2.4"/><circle cx="560" cy="130" r="1.8"/>
+        <circle cx="620" cy="300" r="2.2"/><circle cx="500" cy="420" r="1.6"/><circle cx="600" cy="500" r="2"/><circle cx="440" cy="530" r="1.4"/>
+        <circle cx="60" cy="20" r="1.6"/><circle cx="300" cy="-10" r="2"/><circle cx="200" cy="40" r="1.4"/>
       </g>
       <g class="clouds">
         <path d="M40 300a26 26 0 0 1 48-12 20 20 0 0 1 34 14 16 16 0 0 1-2 32H52a20 20 0 0 1-12-34Z"/>
@@ -160,8 +208,8 @@
         <path class="face" d="M164 352q36 30 72 0"/>
         <circle class="cheek" cx="150" cy="345" r="10"/><circle class="cheek" cx="250" cy="345" r="10"/>
       </g>
-      <path class="hill hill-back" d="M-20 640q120-90 240-30t220-10V820H-20Z"/>
-      <path class="hill hill-front" d="M-20 700q100-60 210-20t230 0V820H-20Z"/>
+      <path class="hill hill-back" d="M-700 650q340-60 680-10q120-90 240-30t220-10q300-40 560 30V1600H-700Z"/>
+      <path class="hill hill-front" d="M-700 720q360-50 680-20q100-60 210-20t230 0q280-30 580 20V1600H-700Z"/>
     </svg>
     <p class="sky-greeting" id="sky-greeting" aria-live="polite"></p>
   </div>
@@ -198,6 +246,9 @@
       <button class="pill" data-noise="pink" data-i18n="noisePink">Pink noise</button>
       <button class="pill" data-noise="brown" data-i18n="noiseBrown">Brown noise</button>
     </div>
+    <h3 class="sub-head" data-i18n="rotateTitle">Screen direction</h3>
+    <div class="chips" data-rotate-pills></div>
+    <p class="hint" data-i18n="rotateHint">Charging port at the bottom? Stand the phone upside down or on its side and turn the picture here. "Automatic" turns it for you where the phone allows it.</p>
     <h3 class="sub-head" data-i18n="devices">Devices</h3>
     <ul class="device-list" data-devices></ul>
     <div class="row wrap">
@@ -220,6 +271,7 @@
     <button class="icon-btn" id="btn-parent-menu" aria-label="Settings"><svg><use href="#i-gear"/></svg></button>
   </header>
 
+  <div class="p-status">
   <section class="hero" id="hero" data-state="waiting">
     <div class="video-wrap" id="baby-video-wrap" hidden>
       <video id="baby-video" playsinline autoplay muted></video>
@@ -232,6 +284,13 @@
     </div>
     <h1 class="hero-title" id="hero-title" aria-live="polite"></h1>
     <p class="hero-sub" id="hero-sub"></p>
+    <div class="meter-box" id="meter-box">
+      <div class="meter" data-meter id="meter" role="meter" aria-valuemin="0" aria-valuemax="10" aria-valuenow="0" data-i18n-label="meterLabel"></div>
+      <div class="meter-scale" aria-hidden="true">
+        <span data-i18n="bandSoft">Quiet sounds</span><span data-i18n="bandSound">Sounds</span><span data-i18n="bandLoud">Loud</span><span data-i18n="bandVeryLoud">Very loud</span>
+      </div>
+    </div>
+    <button class="btn btn-primary" id="hero-add" hidden data-i18n="heroAdd">Connect the baby station</button>
     <div class="timeline" id="timeline" aria-hidden="true"><div class="tl-track" id="tl-track"></div><div class="tl-labels"><span id="tl-start"></span><span data-i18n="now">now</span></div></div>
   </section>
 
@@ -241,7 +300,9 @@
     <button class="act" id="act-talk" aria-pressed="false"><svg><use href="#i-mic"/></svg><span data-i18n="actTalk">Talk</span></button>
     <button class="act" id="act-call" aria-pressed="false"><svg><use href="#i-call"/></svg><span data-i18n="actCall">Video call</span></button>
   </nav>
+  </div>
 
+  <div class="p-cards">
   <section class="card" id="nap-card">
     <div class="card-head"><svg class="icon"><use href="#i-alarm"/></svg><h2 data-i18n="napTitle">Power nap for you</h2></div>
     <div id="nap-idle">
@@ -322,16 +383,22 @@
   </section>
 
   <p class="hint keep-open" data-i18n="keepOpen">Keep this page open and the phone on the charger. Phone browsers may pause pages in the background, so a locked screen can delay alerts. Use the moon button to dim instead.</p>
+  </div>
 
   <dialog class="sheet" id="parent-sheet">
     <div class="sheet-head">
       <h2 data-i18n="settings">Settings</h2>
       <button class="icon-btn" data-close aria-label="Close"><svg><use href="#i-x"/></svg></button>
     </div>
+    <label class="switch-row"><span data-i18n="cryAlarm">Alarm when your baby cries</span><input type="checkbox" id="opt-cry" role="switch" checked></label>
+    <p class="hint" data-i18n="cryAlarmHint">The baby station listens for crying (loud and sustained, in a baby's pitch). This phone then rings, vibrates and shows it full screen until you answer.</p>
     <label class="switch-row"><span data-i18n="vibrate">Vibrate on sound</span><input type="checkbox" id="opt-vibrate" role="switch" checked></label>
     <label class="switch-row"><span data-i18n="notify">Notifications</span><input type="checkbox" id="opt-notify" role="switch"></label>
-    <p class="hint" id="notify-hint" data-i18n="notifyHint">Also when this page is closed or the phone is locked: sounds, your child's call, and when the baby station goes offline.</p>
+    <p class="hint" id="notify-hint" data-i18n="notifyHint">Also when this page is closed or the phone is locked: crying, your child's call, and when the baby station goes offline.</p>
+    <label class="switch-row" id="notify-all-row"><span data-i18n="notifyAll">Also notify for quieter sounds</span><input type="checkbox" id="opt-notify-all" role="switch"></label>
     <p class="hint warn" id="notify-ios" data-i18n="notifyIos" hidden>On iPhone: add this page to the Home Screen first (Share, then "Add to Home Screen") and open it from there.</p>
+    <h3 class="sub-head" data-i18n="rotateTitle">Screen direction</h3>
+    <div class="chips" data-rotate-pills></div>
     <h3 class="sub-head" data-i18n="devices">Devices</h3>
     <ul class="device-list" data-devices></ul>
     <div class="row wrap">
@@ -341,10 +408,6 @@
     <button class="btn btn-danger" id="btn-parent-stop" data-i18n="stopParent">Stop listening</button>
   </dialog>
 
-  <div class="dim" id="dim" hidden>
-    <div class="dim-dot" id="dim-dot"></div>
-    <p class="dim-text" id="dim-text"></p>
-  </div>
 </main>
 
 <!-- ============ Shared overlays ============ -->
@@ -353,38 +416,68 @@
     <h2 data-i18n="addDevice">Add a device</h2>
     <button class="icon-btn" data-close aria-label="Close"><svg><use href="#i-x"/></svg></button>
   </div>
-  <div id="pair-wait">
-    <p class="hint" data-i18n="pairHint">Scan this with the camera of the new phone and keep this open. You will be asked before it can join.</p>
-    <div class="qr" id="pair-qr"></div>
-    <p class="hint warn" id="pair-expired" data-i18n="pairExpired" hidden>This code has expired. Close and open "Add a device" again.</p>
-    <button class="btn" id="btn-pair-copy" data-i18n="copyLink">Copy link</button>
-    <p class="hint" data-i18n="pairOnce">The code works once, and only while this is open.</p>
-  </div>
-  <div id="pair-ask" hidden>
-    <p class="lead"><strong id="pair-name"></strong> <span data-i18n="pairWants">wants to join.</span></p>
-    <p class="hint" data-i18n="pairCompare">Does the new phone show this code? If not, or if you do not know this phone, tap No.</p>
-    <p class="pair-code" id="pair-code"></p>
-    <div class="row">
-      <button class="btn btn-primary" id="btn-pair-allow" data-i18n="pairAllow">Yes, allow</button>
-      <button class="btn" id="btn-pair-deny" data-i18n="pairDeny">No</button>
+  <div id="pair-sheet-slot">
+    <!-- Moved into the set-up screen while the first family is made (ui.js startPairing) -->
+    <div id="pair-panel">
+      <div id="pair-wait">
+        <div class="pair-grid">
+          <div class="qr" id="pair-qr"></div>
+          <div class="pair-help">
+            <ol class="steps">
+              <li><span class="step-n">1</span><span data-i18n="pairStep1">On the new device, open the camera and point it at this code.</span></li>
+              <li><span class="step-n">2</span><span data-i18n="pairStep2">Tap the link that appears, then "Connect".</span></li>
+              <li><span class="step-n">3</span><span data-i18n="pairStep3">This device then asks you before the new one is let in.</span></li>
+            </ol>
+            <div class="code-box">
+              <span data-i18n="pairNoCamera">No camera, or a laptop? Open</span>
+              <strong class="host" id="pair-host"></strong>
+              <span data-i18n="pairAndType">choose "Another device already has it" and type:</span>
+              <strong class="invite-code" id="pair-text-code">····-····-····</strong>
+            </div>
+            <button class="btn btn-small" id="btn-pair-copy" data-i18n="copyLink">Copy link</button>
+          </div>
+        </div>
+        <p class="hint warn" id="pair-expired" data-i18n="pairExpired" hidden>This code has expired. Close and open "Add a device" again.</p>
+        <p class="hint center" data-i18n="pairOnce">The code works once, and only while this is open.</p>
+      </div>
+      <div id="pair-ask" hidden>
+        <p class="lead"><strong id="pair-name"></strong> <span data-i18n="pairWants">wants to join.</span></p>
+        <p class="hint" data-i18n="pairCompare">Does the new device show these numbers too? If not, or if you do not know this device, tap No.</p>
+        <p class="pair-code" id="pair-code"></p>
+        <div class="row">
+          <button class="btn btn-primary" id="btn-pair-allow" data-i18n="pairAllow">Yes, same numbers</button>
+          <button class="btn" id="btn-pair-deny" data-i18n="pairDeny">No</button>
+        </div>
+      </div>
+      <div id="pair-done" hidden>
+        <div class="done-check" aria-hidden="true"><svg><use href="#i-check"/></svg></div>
+        <p class="lead pair-done" id="pair-done-text"></p>
+        <button class="btn btn-primary btn-big" id="btn-pair-done" data-i18n="done">Done</button>
+      </div>
     </div>
   </div>
-  <div id="pair-done" hidden>
-    <p class="lead pair-done" id="pair-done-text"></p>
-    <button class="btn btn-primary" data-close data-i18n="done">Done</button>
-  </div>
 </dialog>
+
+</div><!-- #scroller -->
+
+<!-- Overlays: inside #app so they turn with the screen, outside the scroller so they stay put -->
+<div class="dim" id="dim" hidden>
+  <div class="meter meter-v" data-meter aria-hidden="true"></div>
+  <p class="dim-text" id="dim-text"></p>
+</div>
 
 <div class="alarm" id="alarm" hidden role="alertdialog" aria-labelledby="alarm-title">
   <div class="alarm-card">
     <div class="alarm-icon" id="alarm-icon"><svg><use href="#i-alarm"/></svg></div>
     <h2 id="alarm-title"></h2>
     <p id="alarm-text"></p>
+    <div class="meter alarm-meter" data-meter aria-hidden="true"></div>
     <div class="row center wrap" id="alarm-actions"></div>
   </div>
 </div>
 
 <div class="toast" id="toast" role="status" hidden></div>
+</div><!-- #app -->
 
 </body>
 </html>

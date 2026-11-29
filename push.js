@@ -1,7 +1,7 @@
 // Push notifications for parent phones whose page is in the background or closed.
 //
 // Two sources:
-//   - the baby station asks for "noise" and "call" pushes (it already proves the family key);
+//   - the baby station asks for "noise", "cry" and "call" pushes (it already proves the family key);
 //   - the server itself watches each room that has subscribers and pushes "lost" when no baby
 //     station has been in the room for LOST_MS, and "back" when it returns. It only sees who is
 //     in the room, never what is said.
@@ -10,9 +10,9 @@
 // what it says. Subscriptions are kept per room and dropped when the room is retired.
 import * as webpush from 'web-push';
 
-const KINDS_FROM_CLIENTS = new Set(['noise', 'call']);
-const THROTTLE_MS = { noise: 60_000, call: 15_000 };
-const TTL_S = { noise: 120, call: 300, lost: 3600, back: 600 };
+const KINDS_FROM_CLIENTS = new Set(['noise', 'cry', 'call']);
+const THROTTLE_MS = { noise: 60_000, cry: 60_000, call: 15_000 };
+const TTL_S = { noise: 120, cry: 300, call: 300, lost: 3600, back: 600 };
 const MAX_SUBS_PER_ROOM = 8;
 // Only real push services: the server sends requests to these addresses, so they must not be
 // anywhere a client likes (that would make the server an open relay into other networks).
@@ -42,9 +42,10 @@ export function createPush({ store, roomService, extraOrigins = [], watchMs = 10
             && /^[A-Za-z0-9_-]{22}={0,2}$/.test(sub.keys?.auth || '');
     }
 
-    function subscribe(room, { sub, device, origin, lang }) {
+    // quiet: this phone wants no push for every sound, only crying, the child's call and "offline".
+    function subscribe(room, { sub, device, origin, lang, quiet = false }) {
         const list = (data.subs[room] || []).filter(s => s.device !== device && s.endpoint !== sub.endpoint);
-        list.push({ endpoint: sub.endpoint, keys: { p256dh: sub.keys.p256dh, auth: sub.keys.auth }, device, origin, lang, at: Date.now() });
+        list.push({ endpoint: sub.endpoint, keys: { p256dh: sub.keys.p256dh, auth: sub.keys.auth }, device, origin, lang, quiet, at: Date.now() });
         data.subs[room] = list.slice(-MAX_SUBS_PER_ROOM);
         save();
     }
@@ -68,7 +69,7 @@ export function createPush({ store, roomService, extraOrigins = [], watchMs = 10
     }
 
     async function send(room, kind) {
-        const subs = data.subs[room] || [];
+        const subs = (data.subs[room] || []).filter(s => !(kind === 'noise' && s.quiet));
         const payload = JSON.stringify({ k: kind, t: Date.now() });
         await Promise.all(subs.map(async sub => {
             try {

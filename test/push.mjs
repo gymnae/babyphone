@@ -10,7 +10,7 @@ import { createServer } from 'node:http';
 import { createECDH, createHash, randomBytes } from 'node:crypto';
 import assert from 'node:assert/strict';
 import ece from 'http_ece';
-import { cryWav, storeOf } from './helpers.mjs';
+import { cryWav, storeOf, createFamily } from './helpers.mjs';
 
 const BASE = process.env.BASE || 'http://localhost:3000';
 const PORT = Number(process.env.PUSH_RECEIVER_PORT || 3999);
@@ -50,7 +50,8 @@ async function waitFor(kind, timeout, after = 0) {
 }
 
 const browser = await chromium.launch({
-    executablePath: process.env.CHROMIUM || undefined,
+    // The full browser, not Playwright's default headless shell, which has no notifications.
+    ...(process.env.CHROMIUM ? { executablePath: process.env.CHROMIUM } : { channel: 'chromium' }),
     args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', `--use-file-for-fake-audio-capture=${cryWav()}`,
         '--autoplay-policy=no-user-gesture-required', '--no-sandbox'],
 });
@@ -63,7 +64,7 @@ try {
 
     const baby = await phone();
     await baby.goto(BASE);
-    await baby.click('#btn-create'); await baby.click('#btn-role-baby'); await baby.click('#btn-start');
+    await createFamily(baby, 'baby');
     const family = await storeOf(baby);
     const auth = sha256(`babyphone-room:${family.key}`);
 
@@ -73,6 +74,8 @@ try {
     }
     assert.equal((await api('/api/push/subscribe', { auth: 'x', device: 'parentphone1', sub: sub() })).status, 400);
     assert.equal((await api('/api/push/subscribe', { auth, device: 'parentphone1', sub: sub() })).status, 204);
+    // A second phone that wants no push for every sound, only crying, calls and "offline".
+    assert.equal((await api('/api/push/subscribe', { auth, device: 'parentphone9', sub: sub('quiet'), quiet: true })).status, 204);
     step('subscriptions only to known push services (no requests to arbitrary addresses)');
 
     // ---- Sound and the child's call ----
@@ -83,9 +86,16 @@ try {
     assert.equal(noise.headers['content-encoding'], 'aes128gcm');
     step('sound → encrypted push (aes128gcm, VAPID-signed, urgent)');
 
+    const cry = await waitFor('cry', 15000);
+    assert.equal(cry.headers.topic, 'cry');
+    step('crying → its own "crying" push');
+
     await sleep(16000);  // the cry repeats every ~15 s
-    assert.equal(kinds().filter(k => k === 'noise').length, 1, 'one push per minute at most during a long cry');
-    step('a long cry gives one push, not one per sob');
+    assert.equal(received.filter(r => r.msg?.k === 'noise' && r.path === '/push/a').length, 1, 'one push per minute at most during a long cry');
+    assert.equal(received.filter(r => r.msg?.k === 'cry' && r.path === '/push/a').length, 1, 'and one "crying" push');
+    const quiet = received.filter(r => r.path === '/push/quiet').map(r => r.msg?.k);
+    assert.ok(quiet.includes('cry') && !quiet.includes('noise'), `a "quiet" phone gets crying but not every sound (${quiet})`);
+    step('a long cry gives one push, not one per sob; "quiet" phones only hear about crying');
 
     await baby.click('#kid-call');
     await waitFor('call', 5000);
@@ -143,7 +153,8 @@ try {
     await deliver({ k: 'lost', t: Date.now() });
     await sleep(1000);
     await page.goto(BASE);
-    const offline = await shown();
+    let offline = [];
+    for (let i = 0; i < 25 && !offline.length; i++) { offline = await shown(); if (!offline.length) await sleep(200); }
     assert.deepEqual(offline, [{ title: 'Baby station offline', tag: 'bp-lost', urgent: true }], JSON.stringify(offline));
     // With the page open, the page alarms itself: "back" clears "offline" and leaves nothing behind.
     await deliver({ k: 'back', t: Date.now() });

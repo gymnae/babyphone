@@ -27,8 +27,8 @@ Any number of parent stations can join. One baby station per family in this draf
 - **Trust:** being in the room proves nothing (other apps on the LiveKit server, a leaked token or the server operator can put someone in it). A participant becomes *verified* only by sending a message sealed with the family key. Only verified participants count as family, and only their **encrypted** tracks are played. Unencrypted tracks are unsubscribed.
 - **Sealed messages:** LiveKit 2.25 reports decrypted and plain data packets the same way (the sender leaves `EncryptedPacket.encryptionType` unset), so the app seals every message itself: AES-GCM-256, key from HKDF over the family key, topic as associated data. Inside: `{ p: topic, r: role, d: device, s: sender session, n: sequence, t: time, m: message }`. Receivers check that role and device match the identity the server assigned, that `n` grows per sender session and topic (no replays) and that `t` is within 60 s (phones should use automatic time).
 - **Messages:**
-  - `bp.state` (baby → all, lossy, every 500 ms): level, threshold, mic open, gate open, camera, call, sky phase, settings, battery. **This doubles as the heartbeat.**
-  - `bp.event` (baby → all, reliable): `noise`, `quiet`, `call` (the heart).
+  - `bp.state` (baby → all, lossy, every 500 ms): level, threshold, `lv` (dB above the background for each 100 ms since the last state), `thr` (the gate's threshold on that scale), `cry`, mic open, gate open, camera, call, sky phase, settings, battery. **This doubles as the heartbeat.**
+  - `bp.event` (baby → all, reliable): `noise`, `quiet`, `cry`, `calm`, `call` (the heart).
   - `bp.cmd` (parent → baby, reliable): `set` (partial settings), `call` on/off.
   - `bp.hello` (parent → all, every 5 s): lets the baby station verify parent phones.
   - `bp.member` / `bp.members` (all, on connect, on new participants, every 60 s): a device's own name and public key, and every device it knows of.
@@ -40,7 +40,7 @@ Any number of parent stations can join. One baby station per family in this draf
 **Device keys.** Every phone has its own ECDH P-256 key pair (stored next to the family key in localStorage, which holds the more valuable secret anyway). It announces `{ id, name, pub }` in the family room, sealed with the family key, so only family members can announce themselves and the server-assigned identity proves the id. Every phone keeps the list. Families paired before this existed fill their list the same way.
 
 **Adding a phone (pairing with approval).**
-1. A family phone ("host") creates a one-time invite (128 random bits) and shows `/#join=<invite>` as a QR code. The host joins a pairing room derived from the invite (role `pair`: data only, at most 3 participants, no microphone or camera).
+1. A family phone ("host") creates a one-time invite and shows `/#join=<invite>` as a QR code, and the invite itself as `XXXX-XXXX-XXXX` to type on a device without a camera. The invite is 12 characters of Crockford base32 (60 random bits; O, I and L are read as 0, 1, 1). It does not need 128 bits: it only opens a pairing room for 10 minutes (behind the token endpoint's rate limit), and the family key is only sent after an "Allow" with a matching 4-digit code, encrypted to the new device's own key. Someone who guesses or reads the invite learns nothing by watching, and an active attacker shows a different 4-digit code. The host joins a pairing room derived from the invite (role `pair`: data only, at most 3 participants, no microphone or camera).
 2. The new phone ("guest") joins the same room and sends `pair.req { id, name, pub }`; the host answers `pair.host { id, name, pub }`. Both messages are sealed with the invite.
 3. Both show `SHA-256("babyphone-sas-v1|" + invite + "|" + hostPub + "|" + guestPub)` as 4 digits. A stranger with a leaked invite has a different key, so the host shows a different code than the phone in your hand; someone posing as the host makes the guest show a different code.
 4. On "Allow", the host sends `pair.ok`: the family key, epoch and member list, encrypted for the guest (ECDH host ↔ guest, HKDF, AES-GCM). "No" lets the next phone ask. The invite ends after one success, when the sheet closes, or after 10 minutes.
@@ -61,6 +61,29 @@ Any family member can remove any other, as any member could already do everythin
 - The payload is `{ k: kind, t: time }`, encrypted to the browser (RFC 8291, aes128gcm) and signed with the server's VAPID key. Pushes go only to known push services (Google, Apple, Mozilla, Microsoft), without following redirects, so the server cannot be used to send requests elsewhere.
 - The service worker shows the notification. While a babyphone page is open and visible, that page raises its own alarm, so the service worker shows the push silently and removes it at once. "Offline" and "call" stay until tapped.
 - On iPhone, web push only works for apps added to the Home Screen (iOS 16.4+). The settings sheet says so.
+
+## Onboarding (`app.js`)
+
+Made for people who have never paired anything:
+
+- **Welcome:** two choices only, "This is our first device" and "Another device already has it". The second explains where to find "Add a device" and takes a typed code (or a pasted link).
+- **First device:** role (step 1 of 2), then the pairing panel right on the screen (step 2 of 2) instead of in a menu: QR code, three numbered steps, the address and the code to type. After "Yes, same numbers", its "Done" button reads "Start baby station" and starts it. "Connect it later, start now" skips.
+- **New device:** after it is let in, it says "Connected!", suggests the role the family is missing (the host sends `hasBaby` with the key) and starts with the tap on the role. Every start comes from a tap, which browsers need for microphone and sound.
+- The same panel (`ui.js` `startPairing`) is used by "Add a device" later. A parent station alone in its family offers "Connect the baby station" in the main panel.
+
+## Sound meter and crying (`sound.js`, `meter.js`)
+
+- **Levels** are dB above the room's background (the gate's learned floor, but not below −70 dBFS), so a fan or humidifier reads as zero and the scale does not depend much on the phone's microphone. Ten lights at 5, 9, … 41 dB, in four bands: 1–3 quiet sounds, 4–6 sounds, 7–8 loud, 9–10 very loud. The parent plays the 100 ms values back at their own pace (half a second late), falls back smoothly, holds peaks for 1.5 s, and names the loudest band of the last 3 s.
+- **Crying** is decided on the baby station, which has the sound also while nothing is sent. A 100 ms frame counts when it is at least 20 dB above the background and above −55 dBFS, and either voiced at 300–900 Hz (normalised autocorrelation ≥ 0.5 with a clear peak inside the range and a dip before it; rumble, fans and noise decay smoothly and fail, adult voices sit at 85–255 Hz) or louder than −15 dBFS (screaming, whatever its pitch). Crying = 12 such frames within 3 s; calm again after 15 s without one. Frames while the gate relearns (the baby station's own sleep sound) do not count.
+- **Alarm on the parent:** priority below "no connection", above the child's call. Full screen (above the dimmed screen), a repeating tone with room between notes, vibration, the tab title, a notification or push. One alarm per crying episode; when it is calm again, the alarm goes quiet and says from when to when, but stays until answered. Each parent device can turn it off.
+- **Push:** a `cry` kind (at most one a minute per room). A subscription can be `quiet`: then it gets no push for every sound, only crying, the call and "offline". That is the default; "Also notify for quieter sounds" turns it off.
+- Known limits: the absolute levels (−55 and −15 dBFS) are guesses for phone microphones without auto gain and need checking on real phones. High steady beeps (a smoke alarm) pass the pitch check and would count as crying, which is arguably right.
+
+## Screen direction and layouts (`orient.js`, `app.css`)
+
+- The whole app sits in `#app`, which `html[data-rot]` turns by 0, 90, 180 or 270°. For 90/270 it swaps width and height first. Dialogs are drawn in the top layer, outside `#app`, so they get the same rotation themselves. Overlays (alarm, dim, toast) live in `#app` but outside the scroller, so they turn with it and stay in place.
+- **Automatic** only handles what phones leave out: the browser still shows portrait the normal way up (`screen.orientation.angle` 0), but `deviceorientation` says the phone stands on its head (beta < −35° for 1.2 s). Lying flat keeps the current direction. When the browser turns the page itself (landscape), it wins. iPhones ask before a page may read the sensor; the baby station asks on its start tap.
+- Layouts ask `#app` (a CSS size container), not the viewport, so a phone turned by the app gets the landscape layout too. Parent: one column on phones; on phones lying on their side, status and controls on the left and cards on the right; from 880 px (laptops, tablets) a sticky status column and cards in two columns. Baby station: the sky's frame widens when the screen is wider than tall (the art extends past the portrait frame on all sides), and the heart moves to the right.
 
 ## Night picture
 
@@ -107,9 +130,9 @@ Sound itself is not an alarm: the parent hears the baby, the phone vibrates, and
 
 ## Tested
 
-Automated end-to-end test (`npm test`, also in CI) with two headless Chromium phones against a LiveKit dev server, using a cry-like audio file: pairing with approval, E2EE on, mic muted while quiet and sending while loud, live listening, picture on demand (960×540), night picture, sleep sound, two-way video call, talk-back, wake-up sky, the child's call alarm, power nap alarm, settings sync, adding and removing a device, and the connection-lost alarm after 15 s.
+Automated end-to-end test (`npm test`, also in CI) with two headless Chromium phones against a LiveKit dev server, using a cry-like audio file: the first set-up with the second device in the same flow, a device added with a typed code, the sound meter, crying → alarm, the cry detector against brown noise and a deep voice, turning the screen (by hand and from the tilt sensor), landscape and laptop layouts, pairing with approval, E2EE on, mic muted while quiet and sending while loud, live listening, picture on demand (960×540), night picture, sleep sound, two-way video call, talk-back, wake-up sky, the child's call alarm, power nap alarm, settings sync, adding and removing a device, and the connection-lost alarm after 15 s.
 
-Not tested yet: real phones (iOS Safari and Android Chrome), turning notifications on in a real browser (headless Chromium has no push service), background behaviour, the night picture in real darkness, battery drain over a night, cellular networks with TURN.
+Not tested yet: real phones (iOS Safari and Android Chrome), the cry detector with real babies and real phone microphones, the tilt sensor on real phones, turning notifications on in a real browser (headless Chromium has no push service), background behaviour, the night picture in real darkness, battery drain over a night, cellular networks with TURN.
 
 ## Known limits and next steps
 
