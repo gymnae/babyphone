@@ -3,18 +3,20 @@
 const TEXT = {
     en: {
         noise: ['Sound from the baby station', 'Your child may be awake.'],
+        cry: ['Your baby is crying', 'The baby station hears crying. Open the babyphone to listen.'],
         call: ['Your child is calling', 'Someone pressed the heart on the baby station.'],
         lost: ['Baby station offline', 'The baby station has not been connected for a while. Check the phone.'],
         back: ['Baby station back online', 'The connection is back.'],
     },
     de: {
         noise: ['Geräusche von der Babystation', 'Dein Kind ist vielleicht wach.'],
+        cry: ['Dein Baby weint', 'Die Babystation hört Weinen. Öffne das Babyphone, um zuzuhören.'],
         call: ['Dein Kind ruft', 'Jemand hat das Herz auf der Babystation gedrückt.'],
         lost: ['Babystation offline', 'Die Babystation ist seit einer Weile nicht verbunden. Bitte das Handy prüfen.'],
         back: ['Babystation wieder online', 'Die Verbindung ist wieder da.'],
     },
 };
-const URGENT = new Set(['lost', 'call']);
+const URGENT = new Set(['lost', 'call', 'cry']);
 
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', e => e.waitUntil(self.clients.claim()));

@@ -27,17 +27,28 @@ export function openSheet(dialog) {
 }
 
 // ---------- Alarms: one overlay, highest priority shown first ----------
-const PRIORITY = { lost: 4, call: 3, nap: 2, battery: 1 };
+const PRIORITY = { lost: 5, cry: 4, call: 3, nap: 2, battery: 1 };
 const active = new Map();
+const appTitle = document.title;
 
 /**
- * kind: lost | call | nap | battery. actions: [{ label, primary, run }]. Every action closes the alarm.
+ * kind: lost | cry | call | nap | battery. actions: [{ label, primary, run }]. Every action closes the alarm.
  * sound: true repeats the alarm tone for this kind until closed.
  */
 export function raiseAlarm(kind, { title, text, actions = [], sound = true, vibrate = true }) {
     if (active.has(kind)) return;
     const stopSound = sound ? startAlarm(kind === 'battery' ? 'call' : kind, { vibrate }) : null;
     active.set(kind, { title, text, actions, stopSound });
+    renderAlarm();
+}
+
+/** Changes a raised alarm in place: new text, or sound: false to silence it but keep it shown. */
+export function updateAlarm(kind, { title, text, sound }) {
+    const a = active.get(kind);
+    if (!a) return;
+    if (title) a.title = title;
+    if (text) a.text = text;
+    if (sound === false) { a.stopSound?.(); a.stopSound = null; a.quiet = true; }
     renderAlarm();
 }
 
@@ -54,9 +65,14 @@ export function hasAlarm(kind) { return active.has(kind); }
 function renderAlarm() {
     const el = $('#alarm');
     const top = [...active.entries()].sort((a, b) => PRIORITY[b[0]] - PRIORITY[a[0]])[0];
-    if (!top) { el.hidden = true; return; }
+    if (!top) { el.hidden = true; document.title = appTitle; return; }
     const [kind, a] = top;
     el.dataset.kind = kind;
+    el.dataset.quiet = a.quiet ? '1' : '';
+    const icon = { cry: 'i-baby', call: 'i-heart', battery: 'i-battery', lost: 'i-alarm', nap: 'i-alarm' }[kind];
+    $('#alarm-icon use').setAttribute('href', `#${a.quiet ? 'i-check' : icon}`);
+    // In a background tab (a laptop), the title is what gets noticed.
+    document.title = `${a.quiet ? '' : '● '}${a.title} – ${appTitle}`;
     $('#alarm-title').textContent = a.title;
     $('#alarm-text').textContent = a.text;
     const box = $('#alarm-actions');
@@ -67,8 +83,9 @@ function renderAlarm() {
         b.addEventListener('click', () => { clearAlarm(kind); act.run?.(); });
         return b;
     }));
+    const wasHidden = el.hidden;
     el.hidden = false;
-    box.querySelector('button')?.focus();
+    if (wasHidden) box.querySelector('button')?.focus();
 }
 
 // ---------- Adding a device: QR code, then approval ----------
@@ -85,13 +102,29 @@ function qrSvg(text) {
     return `<svg viewBox="0 0 ${n + 4} ${n + 4}" shape-rendering="crispEdges" role="img" aria-label="QR code"><path fill="#1d1b33" d="${d}"/></svg>`;
 }
 
-export async function showPairSheet() {
-    qrModule ||= await import('./vendor/qrcode.mjs');
-    const { Invite } = await import('./pair.js');
-    const sheet = $('#pair-sheet');
+/**
+ * Shows the pairing panel (QR code, typeable code, then the approval) inside slot, and opens a
+ * one-time invite. Used by the "Add a device" sheet and by step 2 of the first set-up.
+ * onDone: the "Done" button after a device was added (doneLabel names it). Returns stop().
+ */
+export async function startPairing(slot, { onDone, onAdded, doneLabel } = {}) {
+    const panel = $('#pair-panel');
     const stage = name => ['wait', 'ask', 'done'].forEach(s => { $(`#pair-${s}`).hidden = s !== name; });
     invite?.stop();
-    invite = new Invite({
+    slot.append(panel);
+    stage('wait');
+    $('#pair-expired').hidden = true;
+    $('#pair-qr').innerHTML = '';
+    delete $('#pair-qr').dataset.link;
+    $('#pair-text-code').textContent = '····-····-····';
+    $('#pair-host').textContent = location.host;
+    $('#btn-pair-done').textContent = doneLabel || t('done');
+    $('#btn-pair-done').onclick = () => onDone?.();
+
+    qrModule ||= await import('./vendor/qrcode.mjs');
+    const { Invite } = await import('./pair.js');
+    const { formatInvite } = await import('./store.js');
+    const current = invite = new Invite({
         onRequest: ({ name, code, allow, deny }) => {
             $('#pair-name').textContent = name;
             $('#pair-code').textContent = code;
@@ -99,26 +132,40 @@ export async function showPairSheet() {
                 await allow();
                 $('#pair-done-text').textContent = t('pairAdded', name);
                 stage('done');
+                $('#btn-pair-done').focus();
                 window.dispatchEvent(new Event('family-change'));
+                onAdded?.(name);
             };
             $('#btn-pair-deny').onclick = () => { deny(); stage('wait'); toast(t('pairDenied')); };
             stage('ask');
             chime();
+            navigator.vibrate?.([200, 100, 200]);
         },
-        onClosed: () => { if (sheet.open && !$('#pair-wait').hidden) { $('#pair-qr').innerHTML = ''; $('#pair-expired').hidden = false; } },
+        onClosed: () => {
+            if (invite === current && panel.isConnected && !$('#pair-wait').hidden) {
+                $('#pair-qr').innerHTML = '';
+                $('#pair-text-code').textContent = '';
+                $('#pair-expired').hidden = false;
+            }
+        },
     });
-    stage('wait');
-    $('#pair-expired').hidden = true;
-    $('#pair-qr').innerHTML = '';
-    openSheet(sheet);
-    const link = await invite.start();
+    const link = await current.start();
+    if (invite !== current) return () => current.stop();
     $('#pair-qr').innerHTML = qrSvg(link);
     $('#pair-qr').dataset.link = link;
+    $('#pair-text-code').textContent = formatInvite(current.invite);
     $('#btn-pair-copy').onclick = async () => {
         try { await navigator.clipboard.writeText(link); toast(t('copied')); } catch { prompt('', link); }
     };
-    const current = invite;
-    sheet.addEventListener('close', () => current.stop(), { once: true });
+    return () => current.stop();
+}
+
+export async function showPairSheet() {
+    const sheet = $('#pair-sheet');
+    openSheet(sheet);
+    const pending = startPairing($('#pair-sheet-slot'), { onDone: () => sheet.close() });
+    sheet.addEventListener('close', () => pending.then(stop => stop()), { once: true });
+    await pending;
 }
 
 // ---------- The device list (in both settings sheets) ----------

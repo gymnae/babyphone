@@ -8,14 +8,14 @@
 //   - someone who joins with a leaked invite shows a different code than the phone in your hand,
 //     and if they pose as the host, the codes on the two phones differ as well.
 import { Link } from './link.js';
-import { store, deviceId, newFamilyKey, isValidKey } from './store.js';
-import { deviceKeys, myName, setMyName, wrapFor, unwrapFrom, validMember, deviceOf, memberList, addMember, replaceMembers, ensureSelf } from './family.js';
+import { store, deviceId, newInvite, isValidKey, INVITE_RE } from './store.js';
+import { deviceKeys, myName, setMyName, wrapFor, unwrapFrom, validMember, deviceOf, memberList, addMember, replaceMembers, ensureSelf, members } from './family.js';
 
 const enc = new TextEncoder();
 const INVITE_TTL_MS = 10 * 60_000;
 
 export const inviteLink = invite => `${location.origin}/#join=${invite}`;
-export const isValidInvite = isValidKey;    // same shape: 128 random bits, base64url
+export const isValidInvite = code => typeof code === 'string' && INVITE_RE.test(code);
 
 async function sas(invite, hostPub, guestPub) {
     const d = await crypto.subtle.digest('SHA-256', enc.encode(`babyphone-sas-v1|${invite}|${hostPub}|${guestPub}`));
@@ -28,7 +28,7 @@ const pairLinkFor = invite => new Link({ key: `pair:${invite}`, role: 'pair' });
 export class Invite {
     constructor({ onRequest, onAdded, onClosed } = {}) {
         this.handlers = { onRequest, onAdded, onClosed };
-        this.invite = newFamilyKey();
+        this.invite = newInvite();
         this.pending = null;
         this.done = false;
         this.closed = false;
@@ -64,7 +64,9 @@ export class Invite {
     async allow(req) {
         if (this.done || this.pending?.id !== req.id) return;
         this.done = true;
-        const family = { k: store.get('key'), e: store.get('epoch', 0), list: memberList() };
+        // hasBaby: so the new device can suggest the role that is still missing.
+        const hasBaby = store.get('role') === 'baby' || Object.values(members()).some(m => m.role === 'baby');
+        const family = { k: store.get('key'), e: store.get('epoch', 0), list: memberList(), hasBaby };
         this.link.send('pair.ok', { to: req.id, w: await wrapFor(req.pub, pairInfo(this.invite, req.id), family) });
         addMember(req, { authoritative: true });
         this.handlers.onAdded?.(req);
@@ -124,7 +126,7 @@ export class Join {
             replaceMembers(family.list);
             addMember(this.host);
             await ensureSelf();
-            this.handlers.onAccepted?.();
+            this.handlers.onAccepted?.({ hasBaby: family.hasBaby === true });
         } else if (topic === 'pair.no') {
             if (msg.to !== deviceId() || (this.host && from !== this.host.id)) return;
             this.finish();

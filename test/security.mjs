@@ -13,7 +13,7 @@ import { chromium } from 'playwright-core';
 import { AccessToken, RoomServiceClient } from 'livekit-server-sdk';
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
-import { pair, openInvite, askToJoin, request, storeOf } from './helpers.mjs';
+import { pair, openInvite, askToJoin, request, storeOf, createFamily } from './helpers.mjs';
 
 const BASE = process.env.BASE || 'http://localhost:3000';
 const LK_HTTP = process.env.LIVEKIT_HTTP_URL || 'http://127.0.0.1:7880';
@@ -107,7 +107,7 @@ try {
     const baby = await phone();
     await baby.goto(BASE);
     await baby.evaluate(() => localStorage.setItem('babyphone.debug', '1'));
-    await baby.click('#btn-create'); await baby.click('#btn-role-baby'); await baby.click('#btn-start');
+    await createFamily(baby, 'baby');
     const key = await baby.evaluate(() => JSON.parse(localStorage.getItem('babyphone.v1')).key);
     const parent = await phone();
 
@@ -128,7 +128,7 @@ try {
     assert.equal((await request(baby)).code, realCode);
     await baby.click('#btn-pair-allow');
     await parent.waitForSelector('#screen-role:not([hidden])', { timeout: 15000 });
-    await baby.click('#pair-done [data-close]');
+    await baby.click('#btn-pair-done');
     // Once used, the code is gone: the thief tries again and nobody answers.
     const thief2 = await phone();
     await thief2.goto(link);
@@ -139,8 +139,8 @@ try {
     assert.equal((await storeOf(thief2)).key ?? null, null);
     step('pairing code: no key inside, a stranger needs approval (denied), single use');
 
-    await parent.click('#btn-role-parent'); await parent.click('#btn-start');
-    await parent.waitForFunction(() => ['quiet', 'sound'].includes(document.querySelector('#hero').dataset.state), null, { timeout: 20000 });
+    await parent.click('#btn-role-parent');
+    await parent.waitForFunction(() => ['quiet', 'sound', 'cry'].includes(document.querySelector('#hero').dataset.state), null, { timeout: 20000 });
     await baby.waitForFunction(() => window.__babyphone.link.peers('parent').length === 1, null, { timeout: 15000 });
     step('family paired; the baby station sees exactly one verified parent');
 
@@ -194,7 +194,7 @@ try {
     await sleeper.close();
     const lost = await phone();
     await pair(baby, lost, 'Lost phone');
-    await lost.click('#btn-role-parent'); await lost.click('#btn-start');
+    await lost.click('#btn-role-parent');
     await baby.waitForFunction(() => window.__babyphone.link.peers('parent').length === 2, null, { timeout: 20000 });
     const lostStore = await storeOf(lost);
     const removedKey = lostStore.key;
@@ -205,7 +205,13 @@ try {
     // The removed phone kept the old key: it gets no token and its old room is gone.
     const removedAuth = sha256(`babyphone-room:${removedKey}`);
     assert.equal((await post({ auth: removedAuth, role: 'parent', device: lostStore.device })).status, 410);
-    assert.equal((await new RoomServiceClient(LK_HTTP, LK_KEY, LK_SECRET).listRooms([roomName])).length, 0, 'the old room was closed');
+    // The remover closes the old room once the others confirmed the new key (5 s at most).
+    let openRooms = 1;
+    for (let i = 0; i < 20 && openRooms; i++) {
+        openRooms = (await new RoomServiceClient(LK_HTTP, LK_KEY, LK_SECRET).listRooms([roomName])).length;
+        if (openRooms) await sleep(500);
+    }
+    assert.equal(openRooms, 0, 'the old room was closed');
     // The new key is nowhere the removed phone can see: not in what it stored.
     assert.ok(!JSON.stringify(await storeOf(lost)).includes(newKey));
     await baby.waitForFunction(() => window.__babyphone.link.peers('parent').length === 1, null, { timeout: 20000 });

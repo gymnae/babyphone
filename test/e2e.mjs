@@ -10,7 +10,7 @@
 import { chromium } from 'playwright-core';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
-import { pair, storeOf, cryWav } from './helpers.mjs';
+import { pair, storeOf, cryWav, askToJoin, request } from './helpers.mjs';
 
 const BASE = process.env.BASE || 'http://localhost:3000';
 const SHOTS = process.env.SCREENSHOTS;
@@ -38,7 +38,8 @@ const cspViolations = [];
 const alarmKind = page => page.evaluate(() => { const a = document.querySelector('#alarm'); return a.hidden ? null : a.dataset.kind; });
 
 try {
-    // Pair: the baby phone creates the family, the parent phone scans its code and is let in.
+    // First set-up: the baby phone creates the family and shows the code for the second device
+    // right away (step 2 of 2); the parent phone scans it, both show the same numbers, allowed.
     const baby = await phone('baby');
     await baby.goto(BASE);
     await baby.evaluate(() => localStorage.setItem('babyphone.debug', '1'));
@@ -46,19 +47,32 @@ try {
     await baby.click('#btn-create');
     await shot(baby, 'role');
     await baby.click('#btn-role-baby');
-    await baby.click('#btn-start');
-    await baby.waitForSelector('#screen-baby:not([hidden])');
+    await baby.waitForSelector('#screen-connect:not([hidden]) #pair-qr[data-link]');
+    assert.match(await baby.textContent('#pair-text-code'), /^[0-9A-Z]{4}-[0-9A-Z]{4}-[0-9A-Z]{4}$/, 'a code to type, for devices without a camera');
+    await shot(baby, 'connect');
 
     const parent = await phone('parent');
-    await pair(baby, parent, 'Parent phone');
+    const link = await baby.$eval('#pair-qr', el => el.dataset.link);
+    const code = await askToJoin(parent, link, 'Parent phone');
+    await shot(parent, 'join-code');
+    assert.equal((await request(baby)).code, code, 'both phones show the same numbers');
+    await baby.click('#btn-pair-allow');
+    await parent.waitForSelector('#screen-role:not([hidden]) #role-joined:not([hidden])', { timeout: 15000 });
+    assert.equal(await parent.isVisible('#btn-role-parent .badge'), true, 'the parent role is suggested, the family has a baby station');
+    assert.equal(await parent.isVisible('#btn-role-baby .badge'), false);
+    await shot(parent, 'role-joined');
+    // The "Done" button starts the baby station: no extra screen.
+    assert.equal(await baby.textContent('#btn-pair-done'), 'Start baby station');
+    await baby.click('#btn-pair-done');
+    await baby.waitForSelector('#screen-baby:not([hidden])');
     const [bs, ps] = [await storeOf(baby), await storeOf(parent)];
     assert.equal(ps.key, bs.key, 'the parent phone got the family key');
     assert.ok(ps.members[bs.device] && bs.members[ps.device], 'each knows the other device');
     await parent.evaluate(() => localStorage.setItem('babyphone.debug', '1'));
-    await parent.click('#btn-role-parent');
-    await parent.click('#btn-start');
+    await parent.click('#btn-role-parent');       // starts right away
+    await parent.waitForSelector('#screen-parent:not([hidden])');
     await parent.waitForFunction(() => document.querySelector('#hero').dataset.state !== 'waiting', null, { timeout: 20000 });
-    step('paired with approval (same code on both phones) and connected');
+    step('first set-up: create, role, second device in the same flow (same numbers, allowed), each starts with one tap');
 
     const e2ee = await baby.evaluate(() => window.__babyphone.link.room.isE2EEEnabled);
     assert.equal(e2ee, true, 'end-to-end encryption is on');
@@ -69,17 +83,77 @@ try {
         .getTrackPublication(LivekitClient.Track.Source.Microphone)?.isMuted);
     await parent.waitForFunction(() => document.querySelector('#hero').dataset.state === 'quiet', null, { timeout: 10000 });
     assert.equal(await micMuted(), true, 'mic muted while quiet');
-    await parent.waitForFunction(() => document.querySelector('#hero').dataset.state === 'sound', null, { timeout: 15000 });
+    // 'cry' follows 'sound' about a second later: the test file sounds like crying.
+    await parent.waitForFunction(() => ['sound', 'cry'].includes(document.querySelector('#hero').dataset.state), null, { timeout: 15000 });
     assert.equal(await micMuted(), false, 'mic sending while loud');
     assert.ok(await parent.$$eval('#tl-track i', l => l.length) >= 1, 'sound shows in the history');
     step('voice activation: muted while quiet, sending on sound');
+
+    // The meter: ten lights, how loud it is above the room's background, and the gate's mark.
+    await parent.waitForFunction(() => document.querySelectorAll('#meter .led.on').length >= 7
+        && ['loud', 'veryloud'].includes(document.querySelector('#hero').dataset.band), null, { timeout: 10000 });
+    const meterNow = await parent.evaluate(() => ({ band: document.querySelector('#hero').dataset.band, mark: !document.querySelector('#meter .meter-mark').hidden }));
+    assert.ok(['loud', 'veryloud'].includes(meterNow.band), `the cry shows as loud (${meterNow.band})`);
+    assert.ok(meterNow.mark, 'the meter marks where the baby station starts sending');
+    step(`sound meter: ${meterNow.band}, with the sensitivity mark`);
+
+    // Crying: full-screen alarm on the parent, which stays until answered.
+    await parent.waitForFunction(() => !document.querySelector('#alarm').hidden && document.querySelector('#alarm').dataset.kind === 'cry', null, { timeout: 15000 });
+    assert.equal(await parent.evaluate(() => document.querySelector('#hero').dataset.state), 'cry');
+    assert.match(await parent.title(), /crying/);
+    await sleep(700);
+    await shot(parent, 'parent-cry');
+    await parent.click('#alarm-actions button:last-child');     // "I'm on my way"
+    assert.equal(await alarmKind(parent), null);
+    assert.equal(await parent.title(), 'Babyphone');
+    // For the rest of this test the cry would keep coming back: turn the alarm off (a setting).
+    await parent.click('#btn-parent-menu');
+    await parent.click('#opt-cry');
+    await parent.keyboard.press('Escape');
+    step('crying detected on the baby station → full-screen alarm on the parent, answered');
+
+    // The detector itself, on the baby station: a baby's pitch counts, rumble and a deep voice do not.
+    const detector = await baby.evaluate(async () => {
+        const { NoiseGate, audioCtx } = await import('/js/sound.js');
+        const c = audioCtx();
+        const gateFor = node => { const d = c.createMediaStreamDestination(); node.connect(d); const g = new NoiseGate(d.stream.getAudioTracks()[0]); g.cried = 0; g.onCry = () => g.cried++; return g; };
+        const loud = 0.12;        // loud (about -21 dBFS), but below "screaming", which counts without the pitch check
+        // Brown noise: as loud as crying, but no pitch.
+        const buf = c.createBuffer(1, c.sampleRate * 2, c.sampleRate), d = buf.getChannelData(0);
+        let last = 0; for (let i = 0; i < d.length; i++) { last = (last + 0.02 * (Math.random() * 2 - 1)) / 1.02; d[i] = last * 1.75; }
+        const brown = c.createBufferSource(); brown.buffer = buf; brown.loop = true;
+        // An adult's voice, roughly: 120 Hz with its harmonics.
+        const voice = c.createOscillator(); voice.type = 'sawtooth'; voice.frequency.value = 120;
+        // A baby's cry: 450 Hz, warbling, in bursts with breaths in between.
+        const cry = c.createOscillator(); cry.frequency.value = 450;
+        const wobble = c.createOscillator(), wobbleGain = c.createGain(); wobble.frequency.value = 5; wobbleGain.gain.value = 60;
+        wobble.connect(wobbleGain).connect(cry.frequency);
+        const bursts = c.createGain();
+        const t0 = c.currentTime + 2;      // 2 s of silence first: the gates learn a quiet room
+        bursts.gain.setValueAtTime(0, 0);
+        for (let k = 0; k < 4; k++) { bursts.gain.setValueAtTime(loud, t0 + k * 1.3); bursts.gain.setValueAtTime(0, t0 + k * 1.3 + 1); }
+        const at = (node, gain) => { const g = c.createGain(); g.gain.setValueAtTime(0, 0); g.gain.setValueAtTime(gain, t0); node.connect(g); return g; };
+        const gates = { brown: gateFor(at(brown, 1)), voice: gateFor(at(voice, loud)), cry: gateFor(cry.connect(bursts)) };
+        brown.start(); voice.start(); cry.start(); wobble.start();
+        await new Promise(r => setTimeout(r, 6500));
+        const out = Object.fromEntries(Object.entries(gates).map(([k, g]) => [k, { cried: g.cried, db: Math.round(g.db) }]));
+        Object.values(gates).forEach(g => g.stop());
+        [brown, voice, cry, wobble].forEach(n => n.stop());
+        return out;
+    });
+    assert.equal(detector.cry.cried, 1, `a baby's cry counts (${JSON.stringify(detector)})`);
+    assert.equal(detector.brown.cried, 0, `rumble does not (${JSON.stringify(detector)})`);
+    assert.equal(detector.voice.cried, 0, `a deep voice does not (${JSON.stringify(detector)})`);
+    step(`cry detector: cry yes, brown noise (${detector.brown.db} dB) and a deep voice (${detector.voice.db} dB) no`);
+
     await shot(baby, 'baby-night');
     await sleep(500);
     await shot(parent, 'parent');
 
     // Listen live
+    // (The panel keeps saying "crying" while the baby cries; the button shows live listening.)
     await parent.click('#act-live');
-    await parent.waitForFunction(() => document.querySelector('#hero').dataset.state === 'live', null, { timeout: 5000 });
+    await parent.waitForFunction(() => document.querySelector('#act-live').getAttribute('aria-pressed') === 'true', null, { timeout: 5000 });
     const audio = await parent.$eval('audio.baby-audio', el => !el.paused && el.srcObject?.getAudioTracks().length === 1);
     assert.ok(audio, 'baby audio plays on the parent');
     await parent.click('#act-live');
@@ -219,14 +293,14 @@ try {
     await baby.evaluate(() => { const { relearning, naive, mic } = window.__noiseTest; relearning.stop(); naive.stop(); window.__babyphone.noise.output().disconnect(mic); });
     step(`sleep sound: brown (${brownTilt.toFixed(1)} dB tilt) and pink (${pinkTilt.toFixed(1)} dB), not mistaken for the child, quieter while a parent talks, timer`);
 
-    // Devices: a second parent phone is added from the first one, then removed from the baby station
+    // Devices: a second parent device is added from the first one by typing the code (a laptop
+    // without a camera), then removed from the baby station
     const parent2 = await phone('parent2');
     await parent.click('#btn-parent-menu');
-    await pair(parent, parent2, 'Grandma');
+    await pair(parent, parent2, 'Grandma', { typed: true, base: BASE });
     await parent.keyboard.press('Escape');
     await parent2.click('#btn-role-parent');
-    await parent2.click('#btn-start');
-    await parent2.waitForFunction(() => ['quiet', 'sound', 'live'].includes(document.querySelector('#hero').dataset.state), null, { timeout: 20000 });
+    await parent2.waitForFunction(() => ['quiet', 'sound', 'live', 'cry'].includes(document.querySelector('#hero').dataset.state), null, { timeout: 20000 });
     await baby.evaluate(() => window.dispatchEvent(new Event('family-change')));
     await baby.waitForFunction(() => window.__babyphone.family.online().size === 2, null, { timeout: 15000 });
     await baby.evaluate(() => document.querySelector('#baby-sheet').showModal());
@@ -235,7 +309,7 @@ try {
     assert.equal(listed.length, 3, `three devices listed: ${listed}`);
     assert.ok(listed.some(t => t.includes('Grandma') && t.includes('Online now')));
     await shot(baby, 'baby-devices');
-    step('device list: three devices, a second parent phone added by the first');
+    step('device list: three devices, a second parent device added by the first with a typed code');
 
     const p2 = await storeOf(parent2);
     baby.once('dialog', d => d.accept());
@@ -248,7 +322,7 @@ try {
     assert.equal(ps2.key, bs2.key, 'the remaining parent has the new key');
     assert.notEqual(bs2.key, bs.key, 'the key changed');
     assert.ok(!bs2.members[p2.device] && !ps2.members[p2.device], 'Grandma is gone from the lists');
-    await parent.waitForFunction(() => ['quiet', 'sound', 'live'].includes(document.querySelector('#hero').dataset.state), null, { timeout: 20000 });
+    await parent.waitForFunction(() => ['quiet', 'sound', 'live', 'cry'].includes(document.querySelector('#hero').dataset.state), null, { timeout: 20000 });
     await baby.waitForFunction(() => window.__babyphone.link.peers('parent').length === 1, null, { timeout: 15000 });
     assert.equal(await alarmKind(parent), null, 'no alarm while the family moved to the new key');
     const oldAuth = await parent2.evaluate(key => import('/js/store.js').then(m => m.roomAuthFor(key)), p2.key);
@@ -257,6 +331,47 @@ try {
     await shot(parent2, 'removed');
     step('removing a device: new key for the others without interruption, the removed phone is told, the old key is refused');
     await baby.keyboard.press('Escape');
+
+    // Turning the picture: by hand, and automatically when the phone stands on its head.
+    const rot = page => page.evaluate(() => document.documentElement.dataset.rot);
+    await baby.evaluate(() => document.querySelector('#hold-lock').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' })));
+    await baby.click('#baby-sheet [data-rotate="180"]');
+    assert.equal(await rot(baby), '180');
+    await baby.keyboard.press('Escape');
+    await sleep(600);
+    await shot(baby, 'baby-upside-down');
+    await baby.evaluate(() => document.querySelector('#hold-lock').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' })));
+    await baby.click('#baby-sheet [data-rotate="auto"]');
+    await baby.keyboard.press('Escape');
+    assert.equal(await rot(baby), '0');
+    const lean = beta => baby.evaluate(b => window.dispatchEvent(new DeviceOrientationEvent('deviceorientation', { alpha: 0, beta: b, gamma: 0 })), beta);
+    await lean(-80); await sleep(1400); await lean(-82);
+    assert.equal(await rot(baby), '180', 'standing on its head: turned');
+    await lean(5); await sleep(1400); await lean(4);
+    assert.equal(await rot(baby), '180', 'lying flat: stays as it was');
+    await lean(85); await sleep(1400); await lean(84);
+    assert.equal(await rot(baby), '0', 'upright again');
+    step('screen direction: upside down by hand, and automatically from the tilt sensor');
+
+    // On its side and on a laptop: the layout follows the shape of the screen.
+    await baby.setViewportSize({ width: 844, height: 390 });
+    await sleep(4500);
+    assert.match(await baby.$eval('#sky-art', el => el.getAttribute('viewBox')), /^-280/, 'the sky widens');
+    await shot(baby, 'baby-landscape');
+    await parent.setViewportSize({ width: 844, height: 390 });
+    await sleep(300);
+    const sideBySide = async () => parent.evaluate(() => {
+        const a = document.querySelector('.p-status').getBoundingClientRect(), b = document.querySelector('.p-cards').getBoundingClientRect();
+        return b.left >= a.right - 1 && Math.abs(a.top - b.top) < 40;
+    });
+    assert.ok(await sideBySide(), 'status and controls side by side on a phone on its side');
+    await shot(parent, 'parent-landscape');
+    await parent.setViewportSize({ width: 1440, height: 900 });
+    await sleep(300);
+    assert.ok(await sideBySide(), 'and on a laptop');
+    await shot(parent, 'parent-laptop');
+    await parent.setViewportSize({ width: 390, height: 844 });
+    step('landscape and laptop layouts');
 
     // The baby station disappears: alarm within ~15 s
     await baby.close();

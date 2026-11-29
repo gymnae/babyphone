@@ -241,11 +241,11 @@ function pushRoom(req, res) {
 app.post('/api/push/subscribe', (req, res) => {
     const room = pushRoom(req, res);
     if (!room) return;
-    const { sub, device, lang } = req.body;
+    const { sub, device, lang, quiet } = req.body;
     if (!push.validSubscription(sub)) return res.status(400).json({ error: 'BAD_SUBSCRIPTION' });
     if (typeof device !== 'string' || !/^[a-z0-9]{8,32}$/.test(device)) return res.status(400).json({ error: 'BAD_DEVICE' });
     const origin = req.headers.origin || `${req.protocol}://${req.get('host')}`;
-    push.subscribe(room, { sub, device, origin, lang: lang === 'de' ? 'de' : 'en' });
+    push.subscribe(room, { sub, device, origin, lang: lang === 'de' ? 'de' : 'en', quiet: quiet === true });
     res.sendStatus(204);
 });
 

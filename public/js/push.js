@@ -1,6 +1,6 @@
 // Push notifications through the server (see push.js next to server.js).
-// Parent phones subscribe; the baby station asks for "noise" and "call" pushes and says when it
-// was stopped on purpose. The server itself pushes "lost" when no baby station is in the room.
+// Parent phones subscribe; the baby station asks for "noise", "cry" and "call" pushes and says
+// when it was stopped on purpose. The server itself pushes "lost" when no baby station is in the room.
 import { deviceId } from './store.js';
 import { lang } from './i18n.js';
 
@@ -30,10 +30,13 @@ async function subscription() {
     return reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(publicKey) });
 }
 
-/** Registers this phone for the family's pushes. auth: the room proof (changes with a new key). */
-export async function registerPush(auth) {
+/**
+ * Registers this phone for the family's pushes. auth: the room proof (changes with a new key).
+ * quiet: no push for every sound, only for crying, the child's call and "offline".
+ */
+export async function registerPush(auth, { quiet = false } = {}) {
     const sub = (await subscription()).toJSON();
-    const res = await post('/api/push/subscribe', { auth, device: deviceId(), sub, lang });
+    const res = await post('/api/push/subscribe', { auth, device: deviceId(), sub, lang, quiet });
     if (!res.ok) throw new Error(`push ${res.status}`);
 }
 

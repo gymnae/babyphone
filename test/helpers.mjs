@@ -5,6 +5,15 @@ import { writeFileSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+/** First start on a new device: "This is our first device", pick the role, connect later. */
+export async function createFamily(page, role = 'baby') {
+    await page.click('#btn-create');
+    await page.click(`#btn-role-${role}`);
+    await page.waitForSelector('#screen-connect:not([hidden])');
+    await page.click('#btn-connect-skip');
+    await page.waitForSelector(`#screen-${role}:not([hidden])`);
+}
+
 /** Opens "Add a device" on host and returns the join link from its QR code. */
 export async function openInvite(host) {
     await host.evaluate(() => import('/js/ui.js').then(m => m.showPairSheet()));
@@ -12,9 +21,22 @@ export async function openInvite(host) {
     return host.$eval('#pair-qr', el => el.dataset.link);
 }
 
-/** The guest asks to join with link; returns the code it shows. */
-export async function askToJoin(guest, link, name) {
-    await guest.goto(link);
+/** The code under the QR code, for typing it in on a device without a camera. */
+export const typedCode = host => host.$eval('#pair-text-code', el => el.textContent);
+
+/**
+ * The guest asks to join, with the link from the QR code or (typed: code) by typing the code
+ * on the welcome screen. Returns the 4-digit code it shows.
+ */
+export async function askToJoin(guest, link, name, { typed = null, base = null } = {}) {
+    if (typed) {
+        await guest.goto(base);
+        await guest.click('#btn-have');
+        await guest.fill('#code-input', typed);
+        await guest.click('#form-code [type=submit]');
+    } else {
+        await guest.goto(link);
+    }
     await guest.waitForSelector('#screen-join:not([hidden])');
     await guest.fill('#join-name', name);
     await guest.click('#btn-join');
@@ -28,17 +50,21 @@ export async function request(host) {
     return { name: await host.$eval('#pair-name', el => el.textContent), code: await host.$eval('#pair-code', el => el.textContent) };
 }
 
-/** The whole thing: host shows the code, guest asks, codes match, host allows. */
-export async function pair(host, guest, name) {
-    const link = await openInvite(host);
-    const code = await askToJoin(guest, link, name);
+/**
+ * The whole thing: host shows the code, guest asks, codes match, host allows.
+ * opts.typed: type the code instead of scanning (opts.base: the app's address).
+ * opts.open: false when the host shows the code already (set-up step 2).
+ */
+export async function pair(host, guest, name, { typed = false, base = null, open = true, done = true } = {}) {
+    const link = open ? await openInvite(host) : await host.$eval('#pair-qr[data-link]', el => el.dataset.link);
+    const code = await askToJoin(guest, link, name, typed ? { typed: await typedCode(host), base } : {});
     const req = await request(host);
     assert.equal(req.name, name);
     assert.equal(req.code, code, 'both phones show the same code');
     await host.click('#btn-pair-allow');
     await guest.waitForSelector('#screen-role:not([hidden])', { timeout: 15000 });
     await host.waitForSelector('#pair-done:not([hidden])');
-    await host.click('#pair-done [data-close]');
+    if (done) await host.click('#btn-pair-done');
 }
 
 export const storeOf = page => page.evaluate(() => JSON.parse(localStorage.getItem('babyphone.v1') || '{}'));

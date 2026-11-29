@@ -12,13 +12,27 @@ export function unlockAudio() {
     if (c.state !== 'running') c.resume().catch(() => {});
 }
 
+// ---------- Crying ----------
+// A frame (100 ms) sounds like crying when it is well above the room's background and either
+// voiced in a baby's pitch (300–900 Hz; adults speak at 85–255 Hz) or very loud whatever it is
+// (screaming). Crying = enough such frames within 3 s, with gaps for breathing in between.
+const CRY_ABOVE_DB = 20;          // above the learned background
+const CRY_MIN_DB = -55;           // and never in a near-silent room's hiss
+const SCREAM_DB = -15;            // this loud and sustained counts without the pitch check
+const CRY_FRAMES = 12;            // of the last 30 frames (3 s)
+const CALM_AFTER_MS = 15_000;     // no crying frame for this long: calm again
+const PITCH_MIN_HZ = 300, PITCH_MAX_HZ = 900, VOICED = 0.5;
+
+/** Loudness in dB above the room's background, as reported to parents: 0 = background. */
+export const REF_MIN_DB = -70;
+
 /**
- * Listens to a microphone track and decides when the room is "loud".
+ * Listens to a microphone track and decides when the room is "loud", and when it is crying.
  * The threshold follows the sensitivity setting, and never sits closer than 10 dB to the
  * room's own background noise (a fan, a humidifier), which the gate learns as it runs.
  */
 export class NoiseGate {
-    constructor(mediaStreamTrack, { onOpen, onClose } = {}) {
+    constructor(mediaStreamTrack, { onOpen, onClose, onCry, onCalm } = {}) {
         const c = audioCtx();
         this.source = c.createMediaStreamSource(new MediaStream([mediaStreamTrack]));
         this.analyser = c.createAnalyser();
@@ -34,7 +48,14 @@ export class NoiseGate {
         this.peak = 0;
         this.onOpen = onOpen;
         this.onClose = onClose;
+        this.onCry = onCry;
+        this.onCalm = onCalm;
         this.relearnUntil = 0;
+        this.sampleRate = c.sampleRate;
+        this.levels = [];       // dB above the background, one per frame since takeLevels()
+        this.cryRing = 0;       // the last 30 frames, 1 = sounded like crying
+        this.lastCry = 0;
+        this.crying = false;
         this.timer = setInterval(() => this.tick(), 100);
     }
 
@@ -60,6 +81,10 @@ export class NoiseGate {
         const level = Math.min(1, Math.max(0, (db + 70) / 60));
         this.peak = Math.max(this.peak, level);
         this.db = db;
+        const above = Math.max(0, db - this.reference);
+        this.levels.push(Math.round(above));
+        if (this.levels.length > 20) this.levels.shift();
+        this.listenForCrying(db, above, relearning);
 
         // Loud in at least 2 of the last 4 frames (400 ms): a single click or knock does not count.
         const now = Date.now();
@@ -74,6 +99,57 @@ export class NoiseGate {
             this.onClose?.();
         }
     }
+
+    /** The level parents see as "background": the learned floor, but not below a quiet room. */
+    get reference() { return Math.max(this.floor, REF_MIN_DB); }
+
+    listenForCrying(db, above, relearning) {
+        const now = Date.now();
+        const cryLike = !relearning && above >= CRY_ABOVE_DB && db >= CRY_MIN_DB && (db >= SCREAM_DB || this.voiced());
+        this.cryRing = ((this.cryRing << 1) | (cryLike ? 1 : 0)) & 0x3fffffff;
+        if (cryLike) this.lastCry = now;
+        if (!this.crying && popcount(this.cryRing) >= CRY_FRAMES) {
+            this.crying = true;
+            this.onCry?.();
+        } else if (this.crying && now - this.lastCry > CALM_AFTER_MS) {
+            this.crying = false;
+            this.cryRing = 0;
+            this.onCalm?.();
+        }
+    }
+
+    /**
+     * Is the current frame voiced in a baby's pitch range? Normalised autocorrelation: a clear
+     * peak at one period, with a dip before it. Rumble and noise decay smoothly instead (their
+     * best value sits at the shortest lag), so they do not pass.
+     */
+    voiced() {
+        const b = this.buf, n = b.length;
+        const minLag = Math.floor(this.sampleRate / PITCH_MAX_HZ), maxLag = Math.ceil(this.sampleRate / PITCH_MIN_HZ);
+        let best = -1, bestLag = 0, dip = 1;
+        let lowest = 1;
+        for (let lag = minLag - 1; lag <= maxLag + 1; lag++) {
+            let xy = 0, xx = 0, yy = 0;
+            for (let i = 0; i + lag < n; i++) { const a = b[i], c = b[i + lag]; xy += a * c; xx += a * a; yy += c * c; }
+            const r = xy / Math.sqrt(xx * yy + 1e-20);
+            if (r > best) { best = r; bestLag = lag; dip = lowest; }
+            lowest = Math.min(lowest, r);
+        }
+        this.pitch = bestLag ? this.sampleRate / bestLag : 0;
+        this.clarity = best;
+        // At the edges of the range the peak lies outside it (or there is none).
+        return best >= VOICED && bestLag > minLag && bestLag < maxLag + 1 && best - dip >= 0.3;
+    }
+
+    /** dB above the background for every frame since the last call (about 5 per state message). */
+    takeLevels() {
+        const l = this.levels;
+        this.levels = [];
+        return l.slice(-10);
+    }
+
+    /** The gate's threshold on the same scale as the levels. */
+    get thresholdAbove() { return Math.max(0, Math.round(this.thresholdDb - this.reference)); }
 
     /**
      * The room is about to get steadily louder for a known reason (the baby station's own sleep
@@ -128,6 +204,12 @@ const PATTERNS = {
         }
         return 2.2;
     },
+    // Crying: insistent but not harsh, with room between the notes to hear the baby.
+    cry(c, t, round) {
+        const g = Math.min(0.3 + round * 0.05, 0.55);
+        [740, 988, 740, 988].forEach((f, i) => beep(c, t + i * 0.22, f, 0.2, g, 'triangle'));
+        return 3.2;
+    },
     // A friendly ring for the child's call.
     call(c, t) {
         [784, 988, 784, 988].forEach((f, i) => beep(c, t + i * 0.15, f, 0.14, 0.4, 'triangle'));
@@ -145,7 +227,7 @@ export function startAlarm(kind, { vibrate = true } = {}) {
     const loop = () => {
         if (stopped) return;
         const len = PATTERNS[kind](c, c.currentTime + 0.05, round++);
-        if (vibrate) navigator.vibrate?.(kind === 'lost' ? [400, 150, 400, 150, 400] : [250, 120, 250]);
+        if (vibrate) navigator.vibrate?.(kind === 'lost' || kind === 'cry' ? [400, 150, 400, 150, 400] : [250, 120, 250]);
         timer = setTimeout(loop, len * 1000);
     };
     loop();

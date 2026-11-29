@@ -3,21 +3,29 @@
 [![Test](https://github.com/gymnae/babyphone/actions/workflows/test.yml/badge.svg)](https://github.com/gymnae/babyphone/actions/workflows/test.yml)
 [![Docker image](https://github.com/gymnae/babyphone/actions/workflows/docker.yml/badge.svg)](https://github.com/gymnae/babyphone/actions/workflows/docker.yml)
 
-**Two phones, one QR code, one tap to allow, no account.** A self-hosted babyphone on top of LiveKit, built the same way as schnackn: vanilla JS, a small Node server, and the LiveKit client served from your own server.
+**Two devices, one QR code (or a code to type), one tap to allow, no account.** A self-hosted babyphone on top of LiveKit, built the same way as schnackn: vanilla JS, a small Node server, and the LiveKit client served from your own server.
 
 | Baby station at night | Baby station, OK to get up | Parent station | The child calls |
 |---|---|---|---|
 | ![Night sky with a sleepy moon](docs/screenshots/baby-night.png) | ![Morning sky with a smiling sun](docs/screenshots/baby-wake.png) | ![Parent station showing sound from the baby](docs/screenshots/parent.png) | ![Alarm: your child is calling](docs/screenshots/parent-kid-call.png) |
 
+| Set-up, step 2: the second device | Crying alarm with the sound meter | Baby station on its side |
+|---|---|---|
+| ![QR code, numbered steps and a code to type](docs/screenshots/connect.png) | ![Full-screen alarm: your baby is crying, ten lights from green to red](docs/screenshots/parent-cry.png) | ![Landscape sky with the sun and the heart on the right](docs/screenshots/baby-landscape.png) |
+
 ## What it does
 
+- **Set-up made for everyone.** The first device asks two questions (first device? baby or parent?) and then shows the code for the second device right there, with numbered steps. The second device scans it with its camera, or, without a camera (a laptop), types a 12-character code like `K7P2-M9QX-HD4A`. Both show the same four numbers, one tap on "Yes, same numbers", and the new device suggests the role still missing and starts with one more tap.
+- **A sound meter like a real babyphone.** Ten lights from green to red, in four bands (quiet sounds, sounds, loud, very loud), measured above the room's own background and updated ten times a second. A mark shows where the baby station starts sending sound. When the screen is dimmed, the lights stay on, very dark, like a babyphone on the night stand. The sound history is coloured by how loud it got.
+- **Crying alarm.** The baby station listens for crying: well above the background, in a baby's pitch (300–900 Hz), lasting more than a moment with breaths in between, or very loud whatever it is. The parent device then shows it full screen above everything (also the dimmed screen), rings, vibrates, puts it in the tab title (laptops), and sends a push notification when the page is in the background. It stays until someone answers ("Listen", "Talk", "Picture", "I'm on my way"), and says "Quiet again" when the crying stopped.
+- **Any way up, any screen.** Charging port at the bottom? Stand the phone upside down or on its side: "Automatic" turns the picture when the phone stands on its head (most phones never do that themselves), and it can be turned by hand in 90° steps, also with rotation lock on. Both stations have layouts for phones on their side, tablets and laptops.
 - **Voice-activated, one-way audio.** The baby station listens locally and only sends sound when the room gets loud. Otherwise the microphone track is muted and no audio leaves the room. It learns the room's background noise (fan, humidifier) so that noise does not count.
 - **Listen live** at any time, and **picture on demand** (camera off by default).
 - **Talk back** or start a **two-way video call** from the parent phone. The child sees your face full screen.
 - **Wake-up clock for the child.** A moon while it is sleep time, a sunrise 15 minutes before, and a smiling sun when it is OK to get up. Set it as a nightly schedule or as a one-off nap ("sun in 1 h").
 - **Power nap alarm for parents** (10 min to 1 h, +5 min snooze), so a short rest does not turn into a long one.
 - **Alarms that matter:** no heartbeat from the baby station for 15 s, the child pressed the "call me" heart, baby phone battery low.
-- **Notifications with the page closed** (opt-in): sound, the child's call, and "baby station offline", which the server notices by itself. On iPhone this needs the app on the Home Screen.
+- **Notifications with the page closed** (opt-in): crying, the child's call, and "baby station offline", which the server notices by itself; every sound only if you want it. On iPhone this needs the app on the Home Screen.
 - **Night picture:** fewer frames with longer exposure on the baby station and an optional dim red light from its screen; the parent phone smooths and brightens the picture.
 - **Sleep sound:** pink or brown noise from the baby station, started from either phone, with volume and a timer that fades it out. It gets quieter while you talk to your child, and the baby station's sound detection takes it as background.
 - **Devices you can see and remove.** Adding a phone needs a tap on a family phone after comparing a 4-digit code. Removing one gives everyone else a new key.
@@ -27,13 +35,13 @@
 
 ## Privacy
 
-- The first device creates a random 128-bit **family key**. It never appears in a QR code or link. To add a phone, a family phone shows a **one-time code** (`/#join=…`, in the URL fragment, which browsers never send to a server). Both phones then show the same 4 digits, and only after someone taps "Allow" does the family phone send the key, encrypted for that one phone. A screenshot of the code is useless without that tap and expires when the sheet is closed.
+- The first device creates a random 128-bit **family key**. It never appears in a QR code or link. To add a phone, a family phone shows a **one-time code** (60 random bits, `/#join=…` in the URL fragment, which browsers never send to a server, or typed by hand). Both phones then show the same 4 digits, and only after someone taps "Allow" does the family phone send the key, encrypted for that one phone. A screenshot of the code is useless without that tap and expires when the sheet is closed.
 - Every phone has its own key pair. **Removing a phone** creates a new family key, encrypted separately for each remaining phone, so the removed one cannot read it. The old room is then closed and refused by the server; phones that were off at that moment are told to be added again.
 - **All audio and video is end-to-end encrypted** with the key (LiveKit E2EE), so neither this server nor the LiveKit server can listen in. Data messages are additionally sealed with AES-GCM under a key derived from the family key.
 - **Being in the room is not enough.** Devices only trust each other after proving the key: unencrypted tracks and messages that are not sealed with the key are ignored, and messages carry a sequence number and timestamp against replays. Someone who gets into the room without the key cannot talk to your child, control the baby station or fake an "all quiet".
 - To get a token, a phone proves it knows the key (it sends a hash of it). The server hashes that once more for the room name, so a room name seen on the LiveKit server cannot be used to join.
 - The server keeps no content, no accounts and no family keys. Settings live on each phone. In `DATA_DIR` it keeps a small file with hashes of retired rooms, the push subscriptions of parent phones that turned notifications on, and its own push signing keys.
-- **Push notifications** carry only the kind ("sound", "call", "offline") and a time, encrypted to the phone. The push service of the phone's browser (Google, Apple, Mozilla, Microsoft) sees when a notification is sent, not what it says. The server sees the same timing, which it already knows from the token requests. Without notifications turned on, nothing of this happens.
+- **Push notifications** carry only the kind ("sound", "crying", "call", "offline") and a time, encrypted to the phone. The push service of the phone's browser (Google, Apple, Mozilla, Microsoft) sees when a notification is sent, not what it says. The server sees the same timing, which it already knows from the token requests. Without notifications turned on, nothing of this happens.
 
 ## Run it
 
