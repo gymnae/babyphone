@@ -24,10 +24,28 @@ async function sas(invite, hostPub, guestPub) {
 const pairInfo = (invite, guestId) => `babyphone-pair-v1|${invite}|${guestId}`;
 const pairLinkFor = invite => new Link({ key: `pair:${invite}`, role: 'pair' });
 
+/**
+ * Why a pairing link cannot connect, in words people can act on:
+ * busy (too many tries from this network), server (our server refused, with its code),
+ * unreachable (our server cannot be reached), livekit (the connection server cannot be reached).
+ */
+export function problemOf(e) {
+    const m = /^token (\d+)/.exec(e?.message || '');
+    if (m) return m[1] === '429' ? { kind: 'busy' } : { kind: 'server', code: m[1] };
+    if (e instanceof TypeError || !navigator.onLine) return { kind: 'unreachable' };
+    return { kind: 'livekit' };
+}
+
+/** Reports connection problems of a pairing link, and when they are over. */
+function watchProblems(link, onProblem) {
+    link.on('connect-failed', e => { console.warn('pairing link', e); onProblem?.(problemOf(e)); })
+        .on('connected', () => onProblem?.(null));
+}
+
 /** Host side: shows the code, asks before letting a phone in. */
 export class Invite {
-    constructor({ onRequest, onAdded, onClosed } = {}) {
-        this.handlers = { onRequest, onAdded, onClosed };
+    constructor({ onRequest, onAdded, onClosed, onProblem } = {}) {
+        this.handlers = { onRequest, onAdded, onClosed, onProblem };
         this.invite = newInvite();
         this.pending = null;
         this.done = false;
@@ -39,6 +57,7 @@ export class Invite {
         this.me = await deviceKeys();
         this.link = pairLinkFor(this.invite);
         this.link.on('data', (topic, msg, p) => this.onData(topic, msg, p).catch(e => console.warn(e)));
+        watchProblems(this.link, this.handlers.onProblem);
         this.timer = setTimeout(() => this.stop(), INVITE_TTL_MS);
         this.link.start().catch(e => console.warn('invite', e));
         return inviteLink(this.invite);
@@ -90,9 +109,9 @@ export class Invite {
 
 /** Guest side: asks to join and waits for the host to allow it. */
 export class Join {
-    constructor(invite, { onCode, onAccepted, onDenied } = {}) {
+    constructor(invite, { onCode, onAccepted, onDenied, onProblem } = {}) {
         this.invite = invite;
-        this.handlers = { onCode, onAccepted, onDenied };
+        this.handlers = { onCode, onAccepted, onDenied, onProblem };
         this.host = null;
         this.finished = false;
     }
@@ -104,6 +123,7 @@ export class Join {
         this.link = pairLinkFor(this.invite);
         this.link.on('connected', () => this.link.send('pair.req', req))
             .on('data', (topic, msg, p) => this.onData(topic, msg, p).catch(e => console.warn(e)));
+        watchProblems(this.link, this.handlers.onProblem);
         this.timer = setInterval(() => { if (!this.host && this.link.connected) this.link.send('pair.req', req); }, 2000);
         await this.link.start();
     }

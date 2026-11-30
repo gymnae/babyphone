@@ -180,19 +180,34 @@ function roomNameFor(auth) {
     return `bp-${crypto.createHash('sha256').update(`babyphone-room-name:${auth}`).digest('hex')}`;
 }
 
+// Refused token requests go to the log (at most once a minute per reason and client), so a
+// device that cannot connect leaves a trace. No room names or device ids: they are not needed.
+const lastRefusal = new Map();
+function refuse(req, res, status, error) {
+    const key = `${error}|${clientKey(req.ip)}`;
+    if (Date.now() - (lastRefusal.get(key) || 0) > 60_000) {
+        lastRefusal.set(key, Date.now());
+        if (lastRefusal.size > 1000) lastRefusal.delete(lastRefusal.keys().next().value);
+        console.warn(`token refused: ${status} ${error} (client ${req.ip}, role ${String(req.body?.role).slice(0, 8)})`);
+    }
+    return res.status(status).json({ error });
+}
+
 app.post('/api/token', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     warnUntrustedProxy(req);
-    if (rateLimited(clientKey(req.ip))) return res.status(429).json({ error: 'RATE_LIMITED' });
+    if (rateLimited(clientKey(req.ip))) return refuse(req, res, 429, 'RATE_LIMITED');
 
     const { auth, role, device } = req.body || {};
-    if (!validAuth(auth)) return res.status(400).json({ error: 'BAD_AUTH' });
-    if (!ROLES.has(role)) return res.status(400).json({ error: 'BAD_ROLE' });
-    if (typeof device !== 'string' || !/^[a-z0-9]{8,32}$/.test(device)) return res.status(400).json({ error: 'BAD_DEVICE' });
+    if (!validAuth(auth)) return refuse(req, res, 400, 'BAD_AUTH');
+    if (!ROLES.has(role)) return refuse(req, res, 400, 'BAD_ROLE');
+    if (typeof device !== 'string' || !/^[a-z0-9]{8,32}$/.test(device)) return refuse(req, res, 400, 'BAD_DEVICE');
     const room = roomNameFor(auth);
     // The family moved on to a new key (a device was removed): tell old keys so.
-    if (store.data.retired[room]) return res.status(410).json({ error: 'RETIRED' });
+    if (store.data.retired[room]) return refuse(req, res, 410, 'RETIRED');
     const pairing = role === 'pair';
+    // Pairing is rare and the usual thing to go wrong: note each step (no identifiers).
+    if (pairing) console.log(`pairing: token for a device (client ${req.ip})`);
 
     // One identity per device and role: a device that reconnects replaces its own stale session.
     const at = new AccessToken(LIVEKIT_API_KEY, LIVEKIT_API_SECRET, {

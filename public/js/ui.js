@@ -114,6 +114,7 @@ export async function startPairing(slot, { onDone, onAdded, doneLabel } = {}) {
     slot.append(panel);
     stage('wait');
     $('#pair-expired').hidden = true;
+    $('#pair-problem').hidden = true;
     $('#pair-qr').innerHTML = '';
     delete $('#pair-qr').dataset.link;
     $('#pair-text-code').textContent = '····-····-····';
@@ -141,6 +142,11 @@ export async function startPairing(slot, { onDone, onAdded, doneLabel } = {}) {
             chime();
             navigator.vibrate?.([200, 100, 200]);
         },
+        // Cannot connect: say why under the code (it would not work for the new device either).
+        onProblem: p => {
+            $('#pair-problem').textContent = p ? problemText(p) : '';
+            $('#pair-problem').hidden = !p;
+        },
         onClosed: () => {
             if (invite === current && panel.isConnected && !$('#pair-wait').hidden) {
                 $('#pair-qr').innerHTML = '';
@@ -158,6 +164,11 @@ export async function startPairing(slot, { onDone, onAdded, doneLabel } = {}) {
         try { await navigator.clipboard.writeText(link); toast(t('copied')); } catch { prompt('', link); }
     };
     return () => current.stop();
+}
+
+/** A pairing connection problem (pair.js problemOf) in words. */
+export function problemText(p) {
+    return p.kind === 'server' ? t('problemServer', p.code) : t({ busy: 'problemBusy', unreachable: 'problemUnreachable', livekit: 'problemLivekit' }[p.kind]);
 }
 
 export async function showPairSheet() {
