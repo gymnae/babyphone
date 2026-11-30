@@ -33,7 +33,9 @@ export function problemOf(e) {
     const m = /^token (\d+)/.exec(e?.message || '');
     if (m) return m[1] === '429' ? { kind: 'busy' } : { kind: 'server', code: m[1] };
     if (e instanceof TypeError || !navigator.onLine) return { kind: 'unreachable' };
-    return { kind: 'livekit' };
+    // LiveKit's own words tell the first step ("signal connection") from the media path
+    // ("pc connection": ports or TURN), for whoever looks after the server.
+    return { kind: 'livekit', detail: String(e?.message || '').slice(0, 120) };
 }
 
 /** Reports connection problems of a pairing link, and when they are over. */

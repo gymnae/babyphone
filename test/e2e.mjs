@@ -29,12 +29,14 @@ const browser = await chromium.launch({
 const phone = async name => {
     const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, permissions: ['microphone', 'camera'], locale: 'en-US' });
     const page = await ctx.newPage();
+    pages.push([name, page]);
     page.on('pageerror', e => console.error(`[${name}]`, e.message));
     // Any Content-Security-Policy violation fails the test: the policy must fit the app exactly.
     page.on('console', m => { if (/Content Security Policy|Refused to/i.test(m.text())) cspViolations.push(`[${name}] ${m.text()}`); });
     return page;
 };
 const cspViolations = [];
+const pages = [];          // [name, page]: for the screenshots when something fails
 const alarmKind = page => page.evaluate(() => { const a = document.querySelector('#alarm'); return a.hidden ? null : a.dataset.kind; });
 
 try {
@@ -318,8 +320,10 @@ try {
     // Live listening and the picture are on demand: never saved on the baby station, and off
     // again when the parent device that asked says goodbye (or has been gone for a minute).
     await parent2.click('#act-live');
+    await baby.waitForFunction(() => window.__babyphone.settings.mode === 'live', null, { timeout: 10000 });
+    await parent2.waitForFunction(() => document.querySelector('#act-live').getAttribute('aria-pressed') === 'true', null, { timeout: 10000 });
     await parent2.click('#act-cam');
-    await baby.waitForFunction(() => window.__babyphone.settings.mode === 'live' && window.__babyphone.settings.camera, null, { timeout: 5000 });
+    await baby.waitForFunction(() => window.__babyphone.settings.camera, null, { timeout: 10000 });
     const saved = (await storeOf(baby)).babySettings;
     assert.equal(saved.mode, 'auto', 'live listening is not saved');
     assert.equal(saved.camera, false, 'the picture is not saved');
@@ -436,6 +440,14 @@ try {
     await guest.waitForSelector('#screen-join:not([hidden])');
     await guest.click('#btn-join');
     await guest.waitForFunction(() => /Too many tries/.test(document.querySelector('#join-status').textContent), null, { timeout: 10000 });
+    // LiveKit unreachable (a network that blocks it): said so, with LiveKit's own words for the admin.
+    await guest.unroute('**/api/token');
+    await guest.route('**/api/token', async r => {
+        const real = await (await r.fetch()).json();
+        await r.fulfill({ json: { ...real, token: 'not.a.token' } });     // LiveKit refuses it
+    });
+    await guest.waitForFunction(() => /connection server cannot be reached.*\(.+\)/.test(document.querySelector('#join-status').textContent), null, { timeout: 30000 });
+    console.log('  ', await guest.textContent('#join-status'));
     await guest.close();
     step('joining: a refused connection is explained on the screen');
 
@@ -453,7 +465,21 @@ try {
     console.log('\nAll checks passed.');
 } catch (e) {
     console.error('\n✗', e.message);
+    console.error(e.stack.split('\n').find(l => l.includes('e2e.mjs')) || '');
     process.exitCode = 1;
+    // What every device showed at that moment, and what the baby station had.
+    for (const [name, page] of pages) {
+        if (page.isClosed()) continue;
+        if (SHOTS) await page.screenshot({ path: join(SHOTS, `fail-${name}.png`) }).catch(() => {});
+        const state = await page.evaluate(() => ({
+            screen: document.querySelector('.screen:not([hidden])')?.id,
+            alarm: document.querySelector('#alarm')?.hidden ? null : document.querySelector('#alarm')?.dataset.kind,
+            hero: document.querySelector('#hero')?.dataset.state,
+            settings: window.__babyphone && { mode: window.__babyphone.settings.mode, camera: window.__babyphone.settings.camera },
+            link: (window.__babyphone || window.__parent)?.link?.status,
+        })).catch(err => ({ error: err.message }));
+        console.error(`  [${name}]`, JSON.stringify(state));
+    }
 } finally {
     await browser.close();
 }
