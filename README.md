@@ -20,7 +20,9 @@
 - **Crying alarm.** The baby station listens for crying: well above the background, in a baby's pitch (300–900 Hz), lasting more than a moment with breaths in between, or very loud whatever it is. The parent device then shows it full screen above everything (also the dimmed screen), rings, vibrates, puts it in the tab title (laptops), and sends a push notification when the page is in the background. It stays until someone answers ("Listen", "Talk", "Picture", "I'm on my way"), and says "Quiet again" when the crying stopped.
 - **Any way up, any screen.** Charging port at the bottom? Stand the phone upside down or on its side: "Automatic" turns the picture when the phone stands on its head (most phones never do that themselves), and it can be turned by hand in 90° steps, also with rotation lock on. Both stations have layouts for phones on their side, tablets and laptops.
 - **Voice-activated, one-way audio.** The baby station listens locally and only sends sound when the room gets loud. Otherwise the microphone track is muted and no audio leaves the room. It learns the room's background noise (fan, humidifier) so that noise does not count.
-- **Listen live** at any time, and **picture on demand** (camera off by default).
+- **Listen live** at any time, and **picture on demand** (camera off by default). Both are on demand only: they turn off again when the parent phone that asked leaves, and are never on after a restart.
+- **Direct on the home network.** When baby and parent phone share a network, they connect straight to each other: sound, picture and messages go phone to phone, not through the server. If the internet drops, they keep going over the home network (no false "connection lost" alarm). Away from home, or when a direct connection is not possible, everything goes through the server as before, without anyone having to choose. With STUN servers set up (`STUN_URLS`), phones also connect directly across networks when the routers allow it.
+- **All permissions at start.** The baby station asks for microphone and camera together when it starts, the parent station for notifications, microphone and camera, so a parent turning the picture on from afar never leaves a question on the baby's screen.
 - **Talk back** or start a **two-way video call** from the parent phone. The child sees your face full screen.
 - **Wake-up clock for the child.** A moon while it is sleep time, a sunrise 15 minutes before, and a smiling sun when it is OK to get up. Set it as a nightly schedule or as a one-off nap ("sun in 1 h").
 - **Power nap alarm for parents** (10 min to 1 h, +5 min snooze), so a short rest does not turn into a long one.
@@ -38,6 +40,7 @@
 - The first device creates a random 128-bit **family key**. It never appears in a QR code or link. To add a phone, a family phone shows a **one-time code** (60 random bits, `/#join=…` in the URL fragment, which browsers never send to a server, or typed by hand). Both phones then show the same 4 digits, and only after someone taps "Allow" does the family phone send the key, encrypted for that one phone. A screenshot of the code is useless without that tap and expires when the sheet is closed.
 - Every phone has its own key pair. **Removing a phone** creates a new family key, encrypted separately for each remaining phone, so the removed one cannot read it. The old room is then closed and refused by the server; phones that were off at that moment are told to be added again.
 - **All audio and video is end-to-end encrypted** with the key (LiveKit E2EE), so neither this server nor the LiveKit server can listen in. Data messages are additionally sealed with AES-GCM under a key derived from the family key.
+- **Direct connections** are set up with sealed messages through the family room, so only family phones can set one up and the server cannot read or change the details (including the encryption fingerprints of the connection). Sound and picture are then encrypted between the two phones (DTLS-SRTP). Without `STUN_URLS`, only the phones' own network addresses are used and no outside server is contacted. There is no TURN: relaying is what LiveKit does already, end-to-end encrypted.
 - **Being in the room is not enough.** Devices only trust each other after proving the key: unencrypted tracks and messages that are not sealed with the key are ignored, and messages carry a sequence number and timestamp against replays. Someone who gets into the room without the key cannot talk to your child, control the baby station or fake an "all quiet".
 - To get a token, a phone proves it knows the key (it sends a hash of it). The server hashes that once more for the room name, so a room name seen on the LiveKit server cannot be used to join.
 - The server keeps no content, no accounts and no family keys. Settings live on each phone. In `DATA_DIR` it keeps a small file with hashes of retired rooms, the push subscriptions of parent phones that turned notifications on, and its own push signing keys.
@@ -69,6 +72,7 @@ Or build it yourself with `docker build -t babyphone .`.
 | `TRUST_PROXY` | `loopback` | Address or network of your reverse proxy, e.g. `172.16.0.0/12` for a Docker network. See below |
 | `DATA_DIR` | `./data` (`/app/data` in Docker) | Where the server keeps retired rooms, push subscriptions and push keys. Mount a volume here |
 | `LIVEKIT_HTTP_URL` | from `LIVEKIT_URL` | LiveKit API URL, to close retired rooms and see whether a baby station is online |
+| `STUN_URLS` | none | Comma-separated STUN servers for direct connections across networks, e.g. `stun:turn.example.com:3478` (your own coturn). Without them, phones connect directly only on the same network |
 | `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` | generated | Push signing keys. Generated on first start and kept in `DATA_DIR`; changing them breaks existing subscriptions |
 
 Serve it over HTTPS: browsers only allow the microphone, camera and encryption on secure pages (or `localhost`).
@@ -119,7 +123,9 @@ push.js              push notifications and the "baby station offline" watchdog
 public/index.html    all screens
 public/css/app.css   styles
 public/js/app.js     pairing, role choice, start
-public/js/link.js    LiveKit connection, E2EE, reconnects, data messages
+public/js/link.js    LiveKit connection, E2EE, reconnects, data messages, direct connections
+public/js/direct.js  direct phone-to-phone connection (WebRTC) on the home network
+public/js/permissions.js  asking for all permissions at start
 public/js/family.js  device keys, the device list, removing a device (new key)
 public/js/pair.js    adding a device: one-time code, 4-digit check, approval
 public/js/push.js    push subscription (parents), push requests (baby station)

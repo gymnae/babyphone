@@ -30,9 +30,15 @@ let crying = false;               // the baby station hears crying right now
 let cryStart = 0;
 const prefs = { vibrate: true, notify: false, cryAlarm: true, notifyAll: false, ...store.get('parentPrefs', {}) };
 
-export async function startParent(key) {
+export async function startParent(key, asked = null) {
     if (!Link.supported()) throw new Error('noE2EE');
     unlockAudio();
+    // Notifications allowed at start: on, unless someone turned them off here before.
+    const { notify } = (await asked) || {};
+    if (notify === 'granted' && !prefs.notifyChosen) {
+        prefs.notify = true;
+        store.set('parentPrefs', prefs);
+    }
     episodes = store.get('episodes', []).filter(ep => (ep.e || Date.now()) > Date.now() - 12 * 3600_000);
 
     family = new Family({ onRekey: newKey => switchLink(newKey), onRemoved: kind => leave(kind) });
@@ -66,7 +72,16 @@ export async function startParent(key) {
 
 function makeLink(key) {
     const l = new Link({ key, role: 'parent' });
+    // Over a direct connection: our voice while talking, our face in a video call.
+    const mine = (source, want) => {
+        if (!want) return null;
+        if (!l.connected) return undefined;          // the room owns these tracks: keep the copy
+        const pub = l.room.localParticipant.getTrackPublication(LivekitClient.Track.Source[source]);
+        return pub?.track && !pub.isMuted ? { track: pub.track.mediaStreamTrack, on: true } : null;
+    };
+    l.setMedia({ audio: () => mine('Microphone', talking || calling), video: () => mine('Camera', calling) });
     l.on('status', onLinkStatus)
+        .on('direct', onDirect)
         .on('connected', onConnected)
         .on('data', onData)
         .on('track', onTrack)
@@ -126,11 +141,12 @@ function onLinkStatus(status) {
 }
 
 // Parent stations announce themselves (encrypted), so the baby station knows who is family.
+// They also say whether we talk or call: over a direct connection the baby station cannot see it.
 let lastHello = 0;
-function sayHello() {
-    if (Date.now() - lastHello < 1000) return;
+function sayHello(force = false) {
+    if (!force && Date.now() - lastHello < 1000) return;
     lastHello = Date.now();
-    link.send('bp.hello', {}, { reliable: true });
+    link.send('bp.hello', { talk: talking || calling, call: calling }, { reliable: true });
 }
 
 async function onConnected() {
@@ -155,7 +171,9 @@ function onData(topic, msg, participant, role) {
     babyP = participant;
     if (topic === 'bp.state') {
         const wasOpen = baby?.gate;
+        const camChanged = !!baby?.cam !== !!msg.cam;
         baby = msg;
+        if (camChanged) renderMedia();
         lastBeat = Date.now();
         everSeen = true;
         if (hasAlarm('lost')) clearAlarm('lost');
@@ -181,7 +199,8 @@ function onData(topic, msg, participant, role) {
 function watchdog() {
     const now = Date.now();
     const babyGone = everSeen && now - lastBeat > LOST_AFTER_MS;
-    const linkGone = linkDownSince && now - linkDownSince > LOST_AFTER_MS;
+    // The internet may be gone while the baby station is still right here, connected directly.
+    const linkGone = linkDownSince && now - linkDownSince > LOST_AFTER_MS && !link.anyDirect();
     if ((babyGone || linkGone) && !hasAlarm('lost')) {
         meter.clear();
         crying = false;                // unknown now; the next state message tells again
@@ -292,27 +311,59 @@ function checkBattery() {
 function onTrack(track, participant, subscribed) {
     if (subscribed && link.roleOf(participant) !== 'baby') return;
     if (track.kind === 'audio') {
+        // Our own list: LiveKit may have detached the element already when it tells us.
+        roomAudio.get(track)?.remove();
+        roomAudio.delete(track);
         if (subscribed) {
             const el = track.attach();
             el.classList.add('baby-audio');
             document.body.appendChild(el);
+            roomAudio.set(track, el);
         } else {
-            track.detach().forEach(el => el.remove());
+            track.detach();
         }
     }
     renderMedia();
 }
+const roomAudio = new Map();      // LiveKit audio track → its <audio>
 
 function babyParticipant() {
     const verified = link?.peers('baby') || [];
     return verified.includes(babyP) ? babyP : verified[0];
 }
 
+// The baby station connected directly: its sound through our own element (the room sends none then).
+let directAudio = null;
+function onDirect() {
+    const p = babyParticipant();
+    const d = p && link.direct(p.identity);
+    if (d && directAudio?.srcObject !== d.remote.audio) {
+        directAudio?.remove();
+        directAudio = document.createElement('audio');
+        directAudio.className = 'baby-audio';
+        directAudio.autoplay = true;
+        directAudio.srcObject = d.remote.audio;
+        document.body.appendChild(directAudio);
+        directAudio.play().catch(() => toast(t('tapToHear'), 5000));
+    } else if (!d && directAudio) {
+        directAudio.remove();
+        directAudio = null;
+    }
+    renderMedia();
+    render();
+}
+
 function renderMedia() {
     const p = babyParticipant();
     const cam = p?.getTrackPublication(LivekitClient.Track.Source.Camera);
     const wrap = $('#baby-video-wrap');
-    if (link.trusted(cam, p) && cam.track && !cam.isMuted) {
+    const d = p && link.direct(p.identity);
+    if (d) {
+        const v = $('#baby-video');
+        const on = !!baby?.cam && d.remote.video.getVideoTracks().length > 0;
+        if (on && v.srcObject !== d.remote.video) { v.srcObject = d.remote.video; v.play().catch(() => {}); }
+        wrap.hidden = !on;
+    } else if (link.trusted(cam, p) && cam.track && !cam.isMuted) {
         cam.track.attach($('#baby-video'));
         wrap.hidden = false;
     } else {
@@ -331,6 +382,8 @@ async function setTalk(on) {
     talking = on;
     if (!link.connected) return render();
     await link.room.localParticipant.setMicrophoneEnabled(on || calling).catch(e => toast(e.message));
+    link.syncMedia();
+    sayHello(true);
     render();
 }
 
@@ -341,6 +394,8 @@ async function setCall(on) {
         await lp.setMicrophoneEnabled(on || talking).catch(() => {});
         await lp.setCameraEnabled(on, CALL_CAM, CALL_PUB).catch(e => toast(e.message));
     }
+    link.syncMedia();
+    sayHello(true);
     sendCmd({ c: 'call', on });
     renderMedia();
     render();
@@ -396,9 +451,12 @@ function render() {
     $('#hero-sub').textContent = sub;
 
     const chip = $('#link-chip');
-    const linkState = link?.status === 'connected' ? (everSeen && state !== 'lost' ? 'ok' : state === 'lost' ? 'lost' : 'connecting') : (linkDownSince ? 'lost' : 'connecting');
+    const direct = !!link?.anyDirect();
+    const reach = link?.status === 'connected' || direct;
+    const linkState = reach ? (everSeen && state !== 'lost' ? 'ok' : state === 'lost' ? 'lost' : 'connecting') : (linkDownSince ? 'lost' : 'connecting');
     chip.dataset.state = linkState;
-    $('#link-text').textContent = linkState === 'ok' ? t('linkOk') : linkState === 'lost' ? t('linkLost') : link?.status === 'connected' ? t('linkWaiting') : t('linkConnecting');
+    chip.dataset.direct = String(direct);
+    $('#link-text').textContent = linkState === 'ok' ? t(direct ? 'linkDirect' : 'linkOk') : linkState === 'lost' ? t('linkLost') : reach ? t('linkWaiting') : t('linkConnecting');
 
     const bat = baby?.bat;
     const batEl = $('#baby-battery');
@@ -574,6 +632,7 @@ function wireParentUi() {
             if (p !== 'granted') e.target.checked = false;
         }
         prefs.notify = e.target.checked;
+        prefs.notifyChosen = true;
         store.set('parentPrefs', prefs);
         $('#notify-all-row').hidden = !prefs.notify;
         syncPush();
@@ -581,7 +640,9 @@ function wireParentUi() {
     $('#btn-parent-add').addEventListener('click', () => showPairSheet());
     $('#btn-parent-test').addEventListener('click', () => { const stop = startAlarm('lost'); setTimeout(stop, 2500); });
     $('#btn-parent-stop').addEventListener('click', async () => {
-        // Stopped listening: no more pushes to this phone.
+        // Stopped listening: no more pushes to this phone, and what it turned on goes off.
+        sendCmd({ c: 'bye' });
+        await link.sendQueue;
         if (pushFor) await unregisterPush(pushAuth());
         await link.stop();
         location.reload();

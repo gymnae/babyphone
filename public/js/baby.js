@@ -9,6 +9,7 @@ import { $, showScreen, openSheet, showPairSheet, toast, wireDevices, showGone }
 import { Family } from './family.js';
 import { askPush, pausePush } from './push.js';
 import { NoisePlayer, NOISE_COLORS } from './noise.js';
+import { permissionState } from './permissions.js';
 
 const DEFAULTS = {
     mode: 'auto',          // auto: voice activated | live: always sending
@@ -30,12 +31,42 @@ const NOISE_TIMERS = [0, 30, 60, 120];
 
 let link, family, gate, rawMic, micPub, settings, battery = null;
 let callFrom = null;       // identity of the parent in a video call with us
+const parentFlags = new Map();   // parent identity → { talk, call }, from its hellos (direct connections)
+const directAudio = new Map();   // parent identity → <audio> playing it over the direct connection
 let ringingUntil = 0;
 const audioEls = new Map();
 // Our own sleep sound reaches our own microphone: the gate takes it as background.
 const noise = new NoisePlayer({ onLouder: ms => gate?.relearn(ms) });
 
-function saveSettings() { store.set('babySettings', settings); }
+// Live listening and the picture are on demand: never saved, so a restart starts quiet and dark.
+function saveSettings() { store.set('babySettings', { ...settings, mode: 'auto', camera: false }); }
+
+// Who asked for live listening and the picture. When all of them have been gone for a minute
+// (or said goodbye), they go off again: nobody is listening or watching any more.
+const ON_DEMAND = { mode: { on: 'live', off: 'auto' }, camera: { on: true, off: false } };
+const RELEASE_AFTER_MS = 60_000;
+const askedBy = { mode: new Set(), camera: new Set() };
+const goneSince = { mode: 0, camera: 0 };
+
+function noteAskers(patch, who) {
+    for (const k of Object.keys(ON_DEMAND)) {
+        if (settings[k] !== ON_DEMAND[k].on) askedBy[k].clear();
+        else if (who && patch[k] === ON_DEMAND[k].on) { askedBy[k].add(who); goneSince[k] = 0; }
+    }
+}
+
+function releaseOnDemand(left = null) {
+    const here = new Set(link?.peers('parent').map(p => p.identity));
+    const patch = {};
+    for (const k of Object.keys(ON_DEMAND)) {
+        if (left) askedBy[k].delete(left);
+        if (settings[k] !== ON_DEMAND[k].on) continue;
+        if ([...askedBy[k]].some(who => here.has(who))) { goneSince[k] = 0; continue; }
+        goneSince[k] ||= Date.now();
+        if (!askedBy[k].size || Date.now() - goneSince[k] >= RELEASE_AFTER_MS) patch[k] = ON_DEMAND[k].off;
+    }
+    if (Object.keys(patch).length) changeSettings(patch);
+}
 
 function mergeSettings(patch) {
     const s = { ...settings };
@@ -68,12 +99,12 @@ function mergeSettings(patch) {
 }
 
 export async function startBaby(key) {
-    settings = { ...DEFAULTS, ...store.get('babySettings', {}) };
+    settings = { ...DEFAULTS, ...store.get('babySettings', {}), mode: 'auto', camera: false };
     settings.clock = { ...DEFAULTS.clock, ...settings.clock };
 
     if (!Link.supported()) throw new Error('noE2EE');
     unlockAudio();
-    await acquireMic();
+    await acquireMic({ askCamera: true });
 
     family = new Family({ onRekey: newKey => switchLink(newKey), onRemoved: kind => leave(kind) });
     link = makeLink(key);
@@ -89,6 +120,7 @@ export async function startBaby(key) {
     applyNoise();
     setInterval(noiseTimer, 5_000);
     setInterval(sendState, 500);
+    setInterval(releaseOnDemand, 5_000);
 
     // For tests and debugging only: localStorage['babyphone.debug'] = '1'.
     if (localStorage.getItem('babyphone.debug') === '1') {
@@ -99,8 +131,19 @@ export async function startBaby(key) {
 
 function makeLink(key) {
     const l = new Link({ key, role: 'baby' });
+    // Direct connections send a copy of what the family room gets (see link.js).
+    l.setMedia({
+        audio: () => rawMic ? { track: rawMic, on: shouldSend() } : null,
+        video: () => {
+            if (!(settings.camera || callFrom)) return null;
+            if (!l.connected) return undefined;          // the camera belongs to the room: keep the copy
+            const pub = l.room.localParticipant.getTrackPublication(LivekitClient.Track.Source.Camera);
+            return pub?.track && !pub.isMuted ? { track: pub.track.mediaStreamTrack, on: true } : null;
+        },
+    });
     l.on('connected', onConnected)
         .on('status', renderStatus)
+        .on('direct', onDirect)
         .on('data', onData)
         .on('track', onTrack)
         .on('muted', updateParentMedia)
@@ -131,11 +174,21 @@ async function leave(kind) {
 }
 
 // ---------- Microphone and the noise gate ----------
-async function acquireMic() {
+const MIC = { echoCancellation: true, noiseSuppression: false, autoGainControl: false };
+
+/**
+ * askCamera: at start, ask for the camera in the same question as the microphone, so a parent
+ * turning the picture on later does not leave a question on the baby's screen that nobody
+ * answers. The camera itself is stopped right away. No camera, or "no" for it: sound only.
+ */
+async function acquireMic({ askCamera = false } = {}) {
+    let stream = null;
+    if (askCamera && await permissionState('camera') !== 'granted') {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: MIC, video: true }).catch(() => null);
+        stream?.getVideoTracks().forEach(tr => tr.stop());
+    }
     try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-            audio: { echoCancellation: true, noiseSuppression: false, autoGainControl: false },
-        });
+        stream ||= await navigator.mediaDevices.getUserMedia({ audio: MIC });
         rawMic = stream.getAudioTracks()[0];
     } catch (e) {
         throw new Error('needMic');
@@ -181,6 +234,7 @@ async function publishMic() {
 
 function parentTalking() {
     return link.peers('parent').some(p => {
+        if (link.direct(p.identity)) return !!parentFlags.get(p.identity)?.talk;
         const pub = p.getTrackPublication(LivekitClient.Track.Source.Microphone);
         return link.trusted(pub, p) && !pub.isMuted;
     });
@@ -195,6 +249,7 @@ async function applyGate() {
     const track = micPub?.track;
     if (!track) return;
     const want = shouldSend();
+    link.syncMedia();
     try {
         if (want && track.isMuted) await track.unmute();
         else if (!want && !track.isMuted) await track.mute();
@@ -222,6 +277,7 @@ async function applyCamera() {
     }
     if (want && camPub?.track) await tuneExposure(camPub.track.mediaStreamTrack, night);
     camNight = want ? night : null;
+    link.syncMedia();
     renderSky();
     const preview = $('#baby-preview');
     if (want && camPub?.track) { camPub.track.attach(preview); preview.hidden = false; }
@@ -254,14 +310,24 @@ async function onConnected() {
 }
 
 function onParticipants() {
+    releaseOnDemand();
     if (callFrom && !link.peers('parent').some(p => p.identity === callFrom)) endCall();
     updateParentMedia();
 }
 
 function onData(topic, msg, participant, role) {
-    if (topic !== 'bp.cmd' || role !== 'parent') return;
+    if (role !== 'parent') return;
+    if (topic === 'bp.hello') {
+        parentFlags.set(participant.identity, { talk: !!msg.talk, call: !!msg.call });
+        updateParentMedia();
+        return;
+    }
+    if (topic !== 'bp.cmd') return;
     if (msg.c === 'set' && msg.s) {
-        changeSettings(msg.s);
+        changeSettings(msg.s, participant.identity);
+    } else if (msg.c === 'bye') {
+        releaseOnDemand(participant.identity);
+        if (participant.identity === callFrom) endCall();
     } else if (msg.c === 'call') {
         if (msg.on) { callFrom = participant.identity; stopRinging(); }
         else if (participant.identity === callFrom) callFrom = null;
@@ -271,9 +337,10 @@ function onData(topic, msg, participant, role) {
     }
 }
 
-function changeSettings(patch) {
+function changeSettings(patch, who = null) {
     const before = settings;
     settings = mergeSettings(patch);
+    noteAskers(patch, who);
     saveSettings();
     if (gate) gate.sensitivity = settings.sens;
     applyGate();
@@ -315,17 +382,37 @@ function endCall() {
 function onTrack(track, participant, subscribed) {
     if (subscribed && link.roleOf(participant) !== 'parent') return;
     if (track.kind === 'audio') {
+        // Our own list: LiveKit may have detached the element already when it tells us.
+        audioEls.get(track.sid)?.remove();
+        audioEls.delete(track.sid);
         if (subscribed) {
             const el = track.attach();
             el.volume = 1;
             document.body.appendChild(el);
             audioEls.set(track.sid, el);
         } else {
-            track.detach().forEach(el => el.remove());
-            audioEls.delete(track.sid);
+            track.detach();
         }
     }
     updateParentMedia();
+}
+
+// A parent connected directly: its voice through its own element (the room sends none then).
+function onDirect(identity, up) {
+    const d = up && link.direct(identity);
+    if (d && !directAudio.has(identity)) {
+        const el = document.createElement('audio');
+        el.autoplay = true;
+        el.srcObject = d.remote.audio;
+        document.body.appendChild(el);
+        el.play().catch(() => {});
+        directAudio.set(identity, el);
+    } else if (!d && directAudio.has(identity)) {
+        directAudio.get(identity).remove();
+        directAudio.delete(identity);
+    }
+    updateParentMedia();
+    renderStatus();
 }
 
 function updateParentMedia() {
@@ -337,7 +424,12 @@ function updateParentMedia() {
     const caller = callFrom && link.peers('parent').find(p => p.identity === callFrom);
     const camPub = caller?.getTrackPublication(LivekitClient.Track.Source.Camera);
     const video = $('#baby-call-video');
-    if (caller && link.trusted(camPub, caller) && camPub.track && !camPub.isMuted) {
+    const d = caller && link.direct(caller.identity);
+    if (d) {
+        const on = parentFlags.get(caller.identity)?.call && d.remote.video.getVideoTracks().length;
+        if (on && video.srcObject !== d.remote.video) { video.srcObject = d.remote.video; video.play().catch(() => {}); }
+        $('#baby-call').hidden = !on;
+    } else if (caller && link.trusted(camPub, caller) && camPub.track && !camPub.isMuted) {
         camPub.track.attach(video);
         $('#baby-call').hidden = false;
     } else {
@@ -348,8 +440,8 @@ function updateParentMedia() {
 
 // ---------- State to the parents, twice a second ----------
 function sendState() {
-    if (!link?.connected) return;
-    const camPub = link.room.localParticipant.getTrackPublication(LivekitClient.Track.Source.Camera);
+    if (!link?.canSend) return;
+    const camPub = link.room?.localParticipant.getTrackPublication(LivekitClient.Track.Source.Camera);
     link.send('bp.state', {
         l: +(gate?.takePeak() ?? 0).toFixed(3),
         th: +(gate?.thresholdLevel ?? 0).toFixed(3),
@@ -395,8 +487,8 @@ function renderSky() {
     $('#kid-call').hidden = !settings.callBtn;
 }
 
-function renderStatus(status) {
-    $('#baby-offline').hidden = status === 'connected';
+function renderStatus() {
+    $('#baby-offline').hidden = !!link && (link.connected || link.anyDirect());
 }
 
 function stopRinging() {
@@ -453,6 +545,7 @@ function openBabySheet() {
         const items = [
             [link.connected ? 'ok' : 'warn', link.connected ? t('factConnected') : t('factConnecting')],
             [parents ? 'ok' : 'warn', parents ? t('factParents', parents) : t('factNoParents')],
+            ...(link.anyDirect() ? [['ok', t('factDirect', link.peers('parent').filter(p => link.direct(p.identity)).length)]] : []),
             ['', t('factMic', !!micPub?.track && !micPub.track.isMuted)],
             ['', t('factCam', settings.camera || !!callFrom)],
         ];
