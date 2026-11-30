@@ -38,6 +38,12 @@ const PORT = process.env.PORT || 3000;
 const LIVEKIT_HTTP_URL = process.env.LIVEKIT_HTTP_URL || LIVEKIT_URL.replace(/^ws/, 'http');
 const roomService = new RoomServiceClient(LIVEKIT_HTTP_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET);
 
+// STUN servers for direct connections across networks (parent away, baby at home). Without
+// any, phones connect directly only on the same network; otherwise everything goes through
+// LiveKit as before. STUN only: TURN would relay through a server, which LiveKit does already.
+const STUN_URLS = (process.env.STUN_URLS || '').split(',').map(s => s.trim()).filter(u => /^stuns?:[\w.-]+(:\d+)?$/.test(u));
+const ICE_SERVERS = STUN_URLS.length ? [{ urls: STUN_URLS }] : [];
+
 const TOKEN_TTL = '10m';          // only used to connect; LiveKit renews it for live sessions
 const MAX_PARTICIPANTS = 8;       // one baby station and a few parent phones
 const RETIRED_KEEP_MS = 400 * 24 * 3600_000;
@@ -206,7 +212,7 @@ app.post('/api/token', async (req, res) => {
     });
     // Applied when the first device creates the room.
     at.roomConfig = new RoomConfiguration({ maxParticipants: pairing ? 3 : MAX_PARTICIPANTS, emptyTimeout: pairing ? 30 : 60 });
-    res.json({ token: await at.toJwt(), serverUrl: LIVEKIT_URL });
+    res.json({ token: await at.toJwt(), serverUrl: LIVEKIT_URL, iceServers: ICE_SERVERS });
 });
 
 // ---------- Retiring a room (after a device was removed) ----------

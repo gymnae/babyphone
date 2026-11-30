@@ -9,7 +9,13 @@
 //     role, device, a sequence number and a timestamp (no replays, no relabelling);
 //   - a participant counts as family ("verified") only after sending a valid encrypted message;
 //   - tracks are used only if they are encrypted and come from a verified participant.
+//
+// On the same network, the parent station also connects straight to the baby station
+// (direct.js). Then sound and picture go between the two phones only, and every message goes
+// both ways at once: whichever arrives first counts, the copy is dropped as a replay. If the
+// internet goes, the direct connection carries on alone.
 import { roomAuthFor, deviceId } from './store.js';
+import { Direct } from './direct.js';
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -33,7 +39,13 @@ export class Link {
         this.warnedSkew = false;
         this.sendQueue = Promise.resolve();   // keep sealing and opening in order
         this.recvQueue = Promise.resolve();
+        this.directs = new Map();       // peer identity → Direct
+        this.directRetry = new Map();   // peer identity → { at, delay }
+        this.media = {};                // { audio, video }: what direct connections send (see setMedia)
+        this.directOff = role === 'pair' || !window.RTCPeerConnection || localStorage.getItem('babyphone.direct') === 'off';
     }
+
+    get identity() { return `${this.role}-${deviceId()}`; }
 
     on(event, fn) { (this.handlers[event] ||= []).push(fn); return this; }
     emit(event, ...args) { (this.handlers[event] || []).forEach(fn => { try { fn(...args); } catch (e) { console.error(e); } }); }
@@ -105,6 +117,7 @@ export class Link {
             if (this.wanted && this.status === 'disconnected') { clearTimeout(this.retryTimer); this.connect(); }
         });
 
+        this.directTimer = setInterval(() => { this.maintainDirect(); this.syncMedia(); }, 1000);
         await this.connect();
     }
 
@@ -125,7 +138,12 @@ export class Link {
                 return;
             }
             if (!res.ok) throw new Error(`token ${res.status}`);
-            const { token, serverUrl } = await res.json();
+            const { token, serverUrl, iceServers } = await res.json();
+            // STUN servers the family's own server offers (if any), for direct connections
+            // across networks. Only stun: addresses are taken.
+            this.iceServers = (Array.isArray(iceServers) ? iceServers : [])
+                .filter(s => [].concat(s?.urls).every(u => typeof u === 'string' && /^stuns?:/.test(u)))
+                .slice(0, 4);
             await this.room.connect(serverUrl, token, { autoSubscribe: true });
         } catch (e) {
             console.warn('connect failed', e);
@@ -144,19 +162,31 @@ export class Link {
     async stop() {
         this.wanted = false;
         clearTimeout(this.retryTimer);
+        clearInterval(this.directTimer);
+        for (const d of this.directs.values()) { d.signal({ k: 'bye' }); d.close(); }
         await this.room?.disconnect(true);
     }
 
     get connected() { return this.room?.state === 'connected'; }
 
+    /** Messages can reach someone: through the family room or a direct connection. */
+    get canSend() { return this.connected || [...this.directs.values()].some(d => d.open); }
+
     // ---------- Data ----------
-    send(topic, msg, { reliable = true } = {}) {
-        if (!this.connected) return;
+    /** to: one identity only (otherwise everyone in the room and every direct connection). */
+    send(topic, msg, { reliable = true, to = null } = {}) {
+        const directs = () => [...this.directs.values()].filter(d => d.open && (!to || d.peer === to));
+        if (!this.connected && !directs().length) return;
         this.seq[topic] = (this.seq[topic] || 0) + 1;
         const envelope = { p: topic, r: this.role, d: deviceId(), s: this.sid, n: this.seq[topic], t: Date.now(), m: msg };
         this.sendQueue = this.sendQueue
             .then(() => seal(this.dataKey, topic, envelope))
-            .then(bytes => this.connected && this.room.localParticipant.publishData(bytes, { reliable, topic }))
+            .then(bytes => {
+                directs().forEach(d => d.send(topic, bytes));
+                if (this.connected) {
+                    return this.room.localParticipant.publishData(bytes, { reliable, topic, ...(to ? { destinationIdentities: [to] } : {}) });
+                }
+            })
             .catch(() => {});
     }
 
@@ -192,7 +222,92 @@ export class Link {
             }
             this.emit('participants', participant);
         }
+        if (topic === 'bp.rtc') return this.onSignal(env.m, participant, env.r);
         this.emit('data', topic, env.m, participant, env.r);
+    }
+
+    // ---------- Direct connections (parent station ↔ baby station) ----------
+    /** The direct connection to a peer, while it is up. */
+    direct(identity) {
+        const d = this.directs.get(identity);
+        return d?.up ? d : null;
+    }
+
+    anyDirect() { return [...this.directs.values()].some(d => d.up); }
+
+    /**
+     * What direct connections send: { audio, video }, each a function returning { track, on },
+     * null or undefined (see Direct.setMedia). Called again on every change (syncMedia).
+     */
+    setMedia(media) { this.media = media; this.syncMedia(); }
+
+    syncMedia(only = null) {
+        for (const d of only ? [only] : this.directs.values()) {
+            for (const kind of ['audio', 'video']) {
+                let want;
+                try { want = this.media[kind]?.(d.peer); } catch { want = undefined; }
+                d.setMedia(kind, want === undefined && !this.media[kind] ? null : want);
+            }
+        }
+    }
+
+    /** Parent stations start the direct connection to each baby station they see. */
+    maintainDirect() {
+        if (this.directOff || this.role !== 'parent' || !this.connected) return;
+        for (const p of this.peers('baby')) {
+            if (this.directs.has(p.identity)) continue;
+            if (Date.now() < (this.directRetry.get(p.identity)?.at || 0)) continue;
+            this.newDirect(p.identity, randomId(), true).start().catch(e => console.warn('direct', e));
+        }
+    }
+
+    newDirect(peer, id, initiator) {
+        const d = new Direct({
+            peer, id, initiator, iceServers: this.iceServers || [],
+            signal: m => this.send('bp.rtc', { ...m, to: peer, id }, { to: peer }),
+            onMessage: (topic, bytes) => {
+                const lk = [...(this.room?.remoteParticipants.values() || [])].find(p => p.identity === peer);
+                this.recvQueue = this.recvQueue.then(() => this.onData(bytes, lk || d.participant, topic)).catch(() => {});
+            },
+            onChange: () => this.onDirectChange(d),
+        });
+        d.onReady = () => this.syncMedia(d);
+        this.directs.set(peer, d);
+        this.syncMedia(d);
+        return d;
+    }
+
+    onSignal(msg, participant, role) {
+        if (this.directOff || msg.to !== this.identity || typeof msg.id !== 'string') return;
+        const pair = (this.role === 'baby' && role === 'parent') || (this.role === 'parent' && role === 'baby');
+        if (!pair) return;
+        const peer = participant.identity;
+        let d = this.directs.get(peer);
+        if (msg.k === 'offer' && this.role === 'baby' && d?.id !== msg.id) {
+            d?.close();
+            d = this.newDirect(peer, msg.id, false);
+        }
+        if (d?.id === msg.id) d.onSignal(msg);
+    }
+
+    onDirectChange(d) {
+        const current = this.directs.get(d.peer) === d;
+        if (d.closed) {
+            this.verified.delete(d.participant.sid);
+            if (current) this.directs.delete(d.peer);
+            // Worked before (the network blinked): again soon. Never worked (not at home): rarely.
+            const last = this.directRetry.get(d.peer)?.delay || 0;
+            const delay = d.everUp ? 3000 : Math.min(last ? last * 2 : 20_000, 5 * 60_000);
+            this.directRetry.set(d.peer, { at: Date.now() + delay, delay: d.everUp ? 0 : delay });
+        }
+        if (!current) return;
+        // Direct up: the family room stops sending us this peer's sound and picture. Down: again.
+        const lk = [...(this.room?.remoteParticipants.values() || [])].find(p => p.identity === d.peer);
+        for (const pub of lk?.trackPublications.values() || []) {
+            if (pub.isEncrypted) pub.setSubscribed(!d.up);
+        }
+        this.emit('direct', d.peer, d.up);
+        this.emit('participants', lk || d.participant);
     }
 
     // ---------- Tracks ----------
@@ -204,6 +319,8 @@ export class Link {
             this.emit('rejected', participant, 'unencrypted track');
             return;
         }
+        // Coming straight from the phone: not through the server as well.
+        if (this.direct(participant.identity)) { pub.setSubscribed(false); return; }
         if (this.verified.has(participant.sid)) this.emit('track', track, participant, true);
     }
 
@@ -217,11 +334,15 @@ export class Link {
 
     /** Verified participants, optionally of one role. */
     peers(role) {
-        if (!this.room) return [];
-        return [...this.room.remoteParticipants.values()].filter(p => {
+        const out = new Map();
+        const add = p => {
             const r = this.verified.get(p.sid);
-            return r && (!role || r === role);
-        });
+            if (r && (!role || r === role) && !out.has(p.identity)) out.set(p.identity, p);
+        };
+        for (const p of this.room?.remoteParticipants.values() || []) add(p);
+        // Reachable only directly right now (the family room is down).
+        for (const d of this.directs.values()) if (d.up) add(d.participant);
+        return [...out.values()];
     }
 }
 

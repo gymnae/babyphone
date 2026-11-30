@@ -8,6 +8,7 @@ import { store, newFamilyKey, normalizeInvite } from './store.js';
 import { $, showScreen, showPairSheet, startPairing } from './ui.js';
 import { ensureSelf, myName, members } from './family.js';
 import { askTiltPermission, initOrientation } from './orient.js';
+import { askParentPermissions } from './permissions.js';
 
 applyI18n();
 initOrientation();
@@ -183,8 +184,11 @@ async function start() {
     if (starting) return;
     starting = true;
     const role = store.get('role');
-    // iPhones ask before the tilt sensor may turn the picture; that needs this very tap.
+    // iPhones ask before the tilt sensor may turn the picture, and some browsers before
+    // notifications; both need this very tap. (The baby station asks for microphone and camera
+    // together when it starts.)
     if (role === 'baby') askTiltPermission();
+    const asked = role === 'parent' ? askParentPermissions() : null;
     stopConnect?.();
     stopConnect = null;
     $('#btn-start').disabled = true;
@@ -195,7 +199,7 @@ async function start() {
             await startBaby(store.get('key'));
         } else {
             const { startParent } = await import('./parent.js');
-            await startParent(store.get('key'));
+            await startParent(store.get('key'), asked);
         }
     } catch (e) {
         console.error(e);

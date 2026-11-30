@@ -89,6 +89,18 @@ try {
     assert.ok(await parent.$$eval('#tl-track i', l => l.length) >= 1, 'sound shows in the history');
     step('voice activation: muted while quiet, sending on sound');
 
+    // Same network: the parent station connects straight to the baby station, and the family
+    // room stops sending it the baby's sound (it comes directly now).
+    await parent.waitForFunction(() => {
+        const l = window.__parent.link;
+        return l.anyDirect() && document.querySelector('#link-chip').dataset.direct === 'true';
+    }, null, { timeout: 15000 });
+    const viaRoom = await parent.evaluate(() => [...window.__parent.link.room.remoteParticipants.values()]
+        .flatMap(p => [...p.trackPublications.values()]).filter(pub => pub.isSubscribed).length);
+    assert.equal(viaRoom, 0, 'nothing comes through the server while connected directly');
+    assert.equal(await baby.evaluate(() => window.__babyphone.link.anyDirect()), true);
+    step('direct connection on the same network; the server sends no media then');
+
     // The meter: ten lights, how loud it is above the room's background, and the gate's mark.
     await parent.waitForFunction(() => document.querySelectorAll('#meter .led.on').length >= 7
         && ['loud', 'veryloud'].includes(document.querySelector('#hero').dataset.band), null, { timeout: 10000 });
@@ -299,8 +311,26 @@ try {
     await parent.click('#btn-parent-menu');
     await pair(parent, parent2, 'Grandma', { typed: true, base: BASE });
     await parent.keyboard.press('Escape');
+    await parent2.evaluate(() => { localStorage.setItem('babyphone.debug', '1'); localStorage.setItem('babyphone.direct', 'off'); });
     await parent2.click('#btn-role-parent');
     await parent2.waitForFunction(() => ['quiet', 'sound', 'live', 'cry'].includes(document.querySelector('#hero').dataset.state), null, { timeout: 20000 });
+
+    // Live listening and the picture are on demand: never saved on the baby station, and off
+    // again when the parent device that asked says goodbye (or has been gone for a minute).
+    await parent2.click('#act-live');
+    await parent2.click('#act-cam');
+    await baby.waitForFunction(() => window.__babyphone.settings.mode === 'live' && window.__babyphone.settings.camera, null, { timeout: 5000 });
+    const saved = (await storeOf(baby)).babySettings;
+    assert.equal(saved.mode, 'auto', 'live listening is not saved');
+    assert.equal(saved.camera, false, 'the picture is not saved');
+    // Grandma's laptop has direct connections turned off: everything comes through the server.
+    await parent2.waitForFunction(() => { const el = document.querySelector('audio.baby-audio'); return el && !el.paused && el.srcObject?.getAudioTracks().length === 1; }, null, { timeout: 10000 });
+    await parent2.waitForFunction(() => document.querySelector('#baby-video').videoWidth > 0, null, { timeout: 10000 });
+    assert.equal(await parent2.evaluate(() => window.__parent.link.anyDirect()), false);
+    step('without a direct connection: sound and picture through the server');
+    await parent2.evaluate(() => window.__parent.link.send('bp.cmd', { c: 'bye' }));
+    await baby.waitForFunction(() => window.__babyphone.settings.mode === 'auto' && !window.__babyphone.settings.camera, null, { timeout: 5000 });
+    step('live listening and picture: not saved, off when the parent device that asked leaves');
     await baby.evaluate(() => window.dispatchEvent(new Event('family-change')));
     await baby.waitForFunction(() => window.__babyphone.family.online().size === 2, null, { timeout: 15000 });
     await baby.evaluate(() => document.querySelector('#baby-sheet').showModal());
@@ -372,6 +402,32 @@ try {
     await shot(parent, 'parent-laptop');
     await parent.setViewportSize({ width: 390, height: 844 });
     step('landscape and laptop layouts');
+
+    // The internet goes, the home network stays: the direct connection carries on alone.
+    // (Simulated: both leave the family room and may not come back until the end of this step.)
+    const cut = page => page.evaluate(() => {
+        const l = (window.__parent || window.__babyphone).link;
+        l.connect = async () => {};
+        return l.room.disconnect(false);
+    });
+    // After the new key (device removed above) the direct connection is back by now.
+    await parent.waitForFunction(() => window.__parent.link.anyDirect(), null, { timeout: 15000 });
+    await cut(parent);
+    await cut(baby);
+    await parent.waitForFunction(() => window.__parent.link.status !== 'connected', null, { timeout: 10000 });
+    await sleep(20000);
+    assert.equal(await alarmKind(parent), null, 'no connection-lost alarm while connected directly');
+    assert.notEqual(await parent.evaluate(() => document.querySelector('#hero').dataset.state), 'lost');
+    assert.equal(await parent.evaluate(() => window.__parent.link.anyDirect()), true, 'still connected directly');
+    await parent.click('#act-live');
+    await baby.waitForFunction(() => window.__babyphone.settings.mode === 'live', null, { timeout: 5000 });
+    await parent.click('#act-live');
+    await baby.waitForFunction(() => window.__babyphone.settings.mode === 'auto', null, { timeout: 5000 });
+    for (const page of [parent, baby]) {
+        await page.evaluate(() => { const l = (window.__parent || window.__babyphone).link; delete l.connect; l.connect(); });
+    }
+    await parent.waitForFunction(() => window.__parent.link.status === 'connected', null, { timeout: 30000 });
+    step('internet gone for 20 s: no alarm, controls still work over the direct connection');
 
     // The baby station disappears: alarm within ~15 s
     await baby.close();
