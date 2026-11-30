@@ -5,6 +5,8 @@
 // the lights move smoothly. Ten lights in four bands, so a glance tells rustling from crying:
 //   1–3 quiet sounds (breathing, rustling) · 4–6 sounds (moving, babbling)
 //   7–8 loud (fussing, crying)             · 9–10 very loud (screaming)
+// "Loud" and "very loud" need crying (a baby's pitch) or screaming-level sound: the baby station
+// caps everything else, such as people talking nearby, at "sounds" (sound.js).
 
 /** dB above the background at which each light comes on. */
 export const LEDS = [5, 9, 13, 17, 21, 25, 29, 33, 37, 41];

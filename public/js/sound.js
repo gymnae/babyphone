@@ -1,4 +1,6 @@
 // Web Audio helpers: one shared context, a loudness meter with a noise gate, and alarm tones.
+import { LEDS } from './meter.js';
+
 let ctx = null;
 
 export function audioCtx() {
@@ -22,6 +24,12 @@ const SCREAM_DB = -15;            // this loud and sustained counts without the 
 const CRY_FRAMES = 12;            // of the last 30 frames (3 s)
 const CALM_AFTER_MS = 15_000;     // no crying frame for this long: calm again
 const PITCH_MIN_HZ = 300, PITCH_MAX_HZ = 900, VOICED = 0.5;
+
+// The meter's top lights ("loud", "very loud") are for crying and screaming. A level that is merely
+// far above a quiet room's background (people talking nearby) stops just below them, at "sounds".
+// Crying itself flickers between voiced frames and breaths, hence the short hold.
+const LOUD_FROM = LEDS[6];        // the first "loud" light
+const CRY_HOLD_MS = 600;
 
 /** Loudness in dB above the room's background, as reported to parents: 0 = background. */
 export const REF_MIN_DB = -70;
@@ -55,6 +63,7 @@ export class NoiseGate {
         this.levels = [];       // dB above the background, one per frame since takeLevels()
         this.cryRing = 0;       // the last 30 frames, 1 = sounded like crying
         this.lastCry = 0;
+        this.lastCryLike = 0;
         this.crying = false;
         this.timer = setInterval(() => this.tick(), 100);
     }
@@ -82,9 +91,10 @@ export class NoiseGate {
         this.peak = Math.max(this.peak, level);
         this.db = db;
         const above = Math.max(0, db - this.reference);
-        this.levels.push(Math.round(above));
-        if (this.levels.length > 20) this.levels.shift();
         this.listenForCrying(db, above, relearning);
+        const strong = db >= SCREAM_DB || Date.now() - this.lastCryLike < CRY_HOLD_MS;
+        this.levels.push(Math.round(strong ? above : Math.min(above, LOUD_FROM - 1)));
+        if (this.levels.length > 20) this.levels.shift();
 
         // Loud in at least 2 of the last 4 frames (400 ms): a single click or knock does not count.
         const now = Date.now();
@@ -107,7 +117,7 @@ export class NoiseGate {
         const now = Date.now();
         const cryLike = !relearning && above >= CRY_ABOVE_DB && db >= CRY_MIN_DB && (db >= SCREAM_DB || this.voiced());
         this.cryRing = ((this.cryRing << 1) | (cryLike ? 1 : 0)) & 0x3fffffff;
-        if (cryLike) this.lastCry = now;
+        if (cryLike) this.lastCry = this.lastCryLike = now;
         if (!this.crying && popcount(this.cryRing) >= CRY_FRAMES) {
             this.crying = true;
             this.onCry?.();
@@ -141,7 +151,7 @@ export class NoiseGate {
         return best >= VOICED && bestLag > minLag && bestLag < maxLag + 1 && best - dip >= 0.3;
     }
 
-    /** dB above the background for every frame since the last call (about 5 per state message). */
+    /** Meter values (dB above the background, capped below "loud" unless crying or screaming) for every frame since the last call (about 5 per state message). */
     takeLevels() {
         const l = this.levels;
         this.levels = [];
