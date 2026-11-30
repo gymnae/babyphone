@@ -5,7 +5,7 @@
 // Later starts:  one tap ("Start …"), because browsers only allow sound and microphone after one.
 import { applyI18n, t } from './i18n.js';
 import { store, newFamilyKey, normalizeInvite } from './store.js';
-import { $, showScreen, showPairSheet, startPairing } from './ui.js';
+import { $, showScreen, showPairSheet, startPairing, problemText } from './ui.js';
 import { ensureSelf, myName, members } from './family.js';
 import { askTiltPermission, initOrientation } from './orient.js';
 import { askParentPermissions } from './permissions.js';
@@ -55,9 +55,15 @@ $('#form-join').addEventListener('submit', async e => {
     $('#join-code').textContent = '····';
     $('#join-status').textContent = t('joinConnecting');
     const invite = pendingInvite;
-    const failTimer = setTimeout(() => { if (join && !join.host) $('#join-status').textContent = t('joinFailed'); }, 20_000);
+    // Connected, but nobody showing this code there: most likely the sheet was closed.
+    let problem = null;
+    const failTimer = setTimeout(() => { if (join && !join.host && !problem) $('#join-status').textContent = t('joinFailed'); }, 20_000);
     join?.finish();
     join = new Join(invite, {
+        onProblem: p => {
+            problem = p;
+            if (join && !join.host) $('#join-status').textContent = p ? problemText(p) : t('joinConnecting');
+        },
         onCode: code => { $('#join-code').textContent = code; $('#join-status').textContent = t('joinWaiting'); navigator.vibrate?.(100); },
         onAccepted: info => { clearTimeout(failTimer); pendingInvite = null; join = null; joined = info || {}; route(); },
         onDenied: () => {

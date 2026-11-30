@@ -47,7 +47,15 @@ export async function deviceKeys() {
 
 function defaultName() {
     const ua = navigator.userAgent;
-    const kind = /iPad/.test(ua) ? 'iPad' : /iPhone/.test(ua) ? 'iPhone' : /Android/.test(ua) ? 'Android' : 'Browser';
+    // iPads ask for desktop pages and say "Macintosh", but have a touch screen.
+    const kind = /iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1) ? 'iPad'
+        : /iPhone/.test(ua) ? 'iPhone'
+        : /Android/.test(ua) ? 'Android'
+        : /Macintosh/.test(ua) ? 'Mac'
+        : /Windows/.test(ua) ? 'Windows PC'
+        : /CrOS/.test(ua) ? 'Chromebook'
+        : /Linux/.test(ua) ? 'Linux PC'
+        : 'Computer';
     return `${kind} ${deviceId().slice(0, 3).toUpperCase()}`;
 }
 

@@ -31,7 +31,7 @@
     <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="3"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/></symbol>
     <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
     <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
-    <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2.8v2.4M12 18.8v2.4M21.2 12h-2.4M5.2 12H2.8M18.5 5.5l-1.7 1.7M7.2 16.8l-1.7 1.7M18.5 18.5l-1.7-1.7M7.2 7.2 5.5 5.5"/></symbol>
+    <symbol id="i-gear" viewBox="0 0 24 24"><path d="M10.32 5 10.82 2.47H13.18L13.68 5 15.76 5.86 17.9 4.43 19.57 6.1 18.14 8.24 19 10.32 21.53 10.82V13.18L19 13.68 18.14 15.76 19.57 17.9 17.9 19.57 15.76 18.14 13.68 19 13.18 21.53H10.82L10.32 19 8.24 18.14 6.1 19.57 4.43 17.9 5.86 15.76 5 13.68 2.47 13.18V10.82L5 10.32 5.86 8.24 4.43 6.1 6.1 4.43 8.24 5.86Z"/><circle cx="12" cy="12" r="3"/></symbol>
     <symbol id="i-heart" viewBox="0 0 24 24"><path d="M12 20s-7.5-4.4-7.5-10A4.3 4.3 0 0 1 12 7.3 4.3 4.3 0 0 1 19.5 10c0 5.6-7.5 10-7.5 10Z"/></symbol>
     <symbol id="i-battery" viewBox="0 0 24 24"><rect x="2.5" y="7" width="17" height="10" rx="2.5"/><path d="M22 10.5v3"/></symbol>
     <symbol id="i-dim" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 9 9 7 7 0 0 1-9-9Z"/></symbol>
@@ -39,6 +39,7 @@
     <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4.5 4.5 0 0 0 6.4 0l3-3a4.5 4.5 0 0 0-6.4-6.4l-1 1"/><path d="M14 10a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 0 0 6.4 6.4l1-1"/></symbol>
     <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
     <symbol id="i-rotate" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.4-5.7"/><path d="M20 4v4.5h-4.5"/></symbol>
+    <symbol id="i-home" viewBox="0 0 24 24"><path d="M4 11 12 4.5l8 6.5"/><path d="M6.5 9.5V19.5h11V9.5"/><path d="M10.5 19.5v-4.5h3v4.5"/></symbol>
     <symbol id="i-parent" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4.5 20.5a7.5 7.5 0 0 1 15 0"/></symbol>
   </defs>
 </svg>
@@ -149,7 +150,7 @@
   </div>
 </main>
 
-<!-- ============ This phone is no longer part of the family ============ -->
+<!-- ============ This device is no longer part of the family ============ -->
 <main id="screen-gone" class="screen setup" hidden>
   <div class="setup-card">
     <h1 id="gone-title"></h1>
@@ -248,14 +249,14 @@
     </div>
     <h3 class="sub-head" data-i18n="rotateTitle">Screen direction</h3>
     <div class="chips" data-rotate-pills></div>
-    <p class="hint" data-i18n="rotateHint">Charging port at the bottom? Stand the phone upside down or on its side and turn the picture here. "Automatic" turns it for you where the phone allows it.</p>
+    <p class="hint" data-i18n="rotateHint">Charging port at the bottom? Stand the device upside down or on its side and turn the picture here. "Automatic" turns it for you where the device allows it.</p>
     <h3 class="sub-head" data-i18n="devices">Devices</h3>
     <ul class="device-list" data-devices></ul>
     <div class="row wrap">
       <button class="btn" id="btn-baby-add" data-i18n="addDevice">Add a device</button>
       <button class="btn" id="btn-baby-flip" data-i18n="flipCamera">Switch camera</button>
     </div>
-    <p class="hint" data-i18n="babyTips">Plug this phone in, place it at least 1 m from your child, screen facing the bed. Turn on Do Not Disturb so calls do not interrupt.</p>
+    <p class="hint" data-i18n="babyTips">Plug this device in, place it at least 1 m from your child, screen facing the bed. Turn on Do Not Disturb so calls do not interrupt.</p>
     <button class="btn btn-danger" id="btn-baby-stop" data-i18n="stopBaby">Stop babyphone</button>
   </dialog>
 </main>
@@ -263,7 +264,7 @@
 <!-- ============ Parent station ============ -->
 <main id="screen-parent" class="screen parent" hidden>
   <header class="p-head">
-    <span class="link-chip" id="link-chip" data-state="connecting"><span class="dot"></span><span id="link-text"></span></span>
+    <span class="link-chip" id="link-chip" data-state="connecting"><span class="dot"></span><span id="link-text"></span><svg class="icon direct-icon" aria-hidden="true"><use href="#i-home"/></svg><span class="sr-only" id="link-direct"></span></span>
     <span class="chip" id="baby-battery" hidden><svg class="icon"><use href="#i-battery"/></svg><span></span></span>
     <span class="chip e2ee" title="End-to-end encrypted"><svg class="icon"><use href="#i-lock"/></svg></span>
     <span class="grow"></span>
@@ -306,7 +307,7 @@
   <section class="card" id="nap-card">
     <div class="card-head"><svg class="icon"><use href="#i-alarm"/></svg><h2 data-i18n="napTitle">Power nap for you</h2></div>
     <div id="nap-idle">
-      <p class="hint" data-i18n="napHint">An alarm on this phone, so a short rest does not turn into a long one. Your baby's sounds still come through.</p>
+      <p class="hint" data-i18n="napHint">An alarm on this device, so a short rest does not turn into a long one. Your baby's sounds still come through.</p>
       <div class="chips" id="nap-chips">
         <button class="pill" data-min="10">10 min</button>
         <button class="pill" data-min="20">20 min</button>
@@ -378,11 +379,11 @@
   <section class="card" id="night-card">
     <div class="card-head"><svg class="icon"><use href="#i-cam"/></svg><h2 data-i18n="nightTitle">Picture at night</h2></div>
     <label class="switch-row"><span data-i18n="nightOn">Night picture</span><input type="checkbox" id="night-on" role="switch"></label>
-    <p class="hint" data-i18n="nightHint">Slower and brighter on the baby station, smoothed and lifted on this phone.</p>
+    <p class="hint" data-i18n="nightHint">Slower and brighter on the baby station, smoothed and lifted on this device.</p>
     <label class="switch-row"><span data-i18n="redLight">Dim red light on the baby station while the picture is on</span><input type="checkbox" id="red-light" role="switch" checked></label>
   </section>
 
-  <p class="hint keep-open" data-i18n="keepOpen">Keep this page open and the phone on the charger. Phone browsers may pause pages in the background, so a locked screen can delay alerts. Use the moon button to dim instead.</p>
+  <p class="hint keep-open" data-i18n="keepOpen">Keep this page open and the device on the charger. Phone and tablet browsers may pause pages in the background, so a locked screen can delay alerts. Use the moon button to dim instead.</p>
   </div>
 
   <dialog class="sheet" id="parent-sheet">
@@ -391,10 +392,10 @@
       <button class="icon-btn" data-close aria-label="Close"><svg><use href="#i-x"/></svg></button>
     </div>
     <label class="switch-row"><span data-i18n="cryAlarm">Alarm when your baby cries</span><input type="checkbox" id="opt-cry" role="switch" checked></label>
-    <p class="hint" data-i18n="cryAlarmHint">The baby station listens for crying (loud and sustained, in a baby's pitch). This phone then rings, vibrates and shows it full screen until you answer.</p>
+    <p class="hint" data-i18n="cryAlarmHint">The baby station listens for crying (loud and sustained, in a baby's pitch). This device then rings, vibrates and shows it full screen until you answer.</p>
     <label class="switch-row"><span data-i18n="vibrate">Vibrate on sound</span><input type="checkbox" id="opt-vibrate" role="switch" checked></label>
     <label class="switch-row"><span data-i18n="notify">Notifications</span><input type="checkbox" id="opt-notify" role="switch"></label>
-    <p class="hint" id="notify-hint" data-i18n="notifyHint">Also when this page is closed or the phone is locked: crying, your child's call, and when the baby station goes offline.</p>
+    <p class="hint" id="notify-hint" data-i18n="notifyHint">Also when this page is closed or the device is locked: crying, your child's call, and when the baby station goes offline.</p>
     <label class="switch-row" id="notify-all-row"><span data-i18n="notifyAll">Also notify for quieter sounds</span><input type="checkbox" id="opt-notify-all" role="switch"></label>
     <p class="hint warn" id="notify-ios" data-i18n="notifyIos" hidden>On iPhone: add this page to the Home Screen first (Share, then "Add to Home Screen") and open it from there.</p>
     <h3 class="sub-head" data-i18n="rotateTitle">Screen direction</h3>
@@ -437,6 +438,7 @@
             <button class="btn btn-small" id="btn-pair-copy" data-i18n="copyLink">Copy link</button>
           </div>
         </div>
+        <p class="hint warn" id="pair-problem" role="alert" hidden></p>
         <p class="hint warn" id="pair-expired" data-i18n="pairExpired" hidden>This code has expired. Close and open "Add a device" again.</p>
         <p class="hint center" data-i18n="pairOnce">The code works once, and only while this is open.</p>
       </div>

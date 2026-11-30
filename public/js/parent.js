@@ -456,7 +456,10 @@ function render() {
     const linkState = reach ? (everSeen && state !== 'lost' ? 'ok' : state === 'lost' ? 'lost' : 'connecting') : (linkDownSince ? 'lost' : 'connecting');
     chip.dataset.state = linkState;
     chip.dataset.direct = String(direct);
-    $('#link-text').textContent = linkState === 'ok' ? t(direct ? 'linkDirect' : 'linkOk') : linkState === 'lost' ? t('linkLost') : reach ? t('linkWaiting') : t('linkConnecting');
+    // Direct: a little house in the chip; the words in the tooltip and for screen readers.
+    chip.title = linkState === 'ok' && direct ? t('linkDirect') : '';
+    $('#link-direct').textContent = chip.title ? `, ${chip.title}` : '';
+    $('#link-text').textContent = linkState === 'ok' ? t('linkOk') : linkState === 'lost' ? t('linkLost') : reach ? t('linkWaiting') : t('linkConnecting');
 
     const bat = baby?.bat;
     const batEl = $('#baby-battery');

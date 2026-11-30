@@ -262,7 +262,19 @@ dialog.sheet::backdrop { background: rgb(10 8 25 / .6); backdrop-filter: blur(4p
 }
 .chip.e2ee { color: var(--mint); padding: 0 10px; }
 .chip.low { color: var(--rose); }
-.link-chip .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--text-3); }
+.link-chip { min-width: 0; flex: 0 1 auto; }
+#link-text { overflow: hidden; text-overflow: ellipsis; }
+.link-chip .direct-icon { display: none; flex: none; color: var(--mint); }
+.link-chip[data-direct=true][data-state=ok] .direct-icon { display: block; }
+.link-chip[data-direct=true][data-state=ok] .dot { display: none; }
+/* Narrow phones: the header row has to fit chip, battery and the two buttons. */
+@media (max-width: 480px) {
+    .p-head { gap: 6px; }
+    .p-head .chip.e2ee { display: none; }
+    #baby-battery .icon { display: none; }
+    .chip, .link-chip { padding: 0 10px; }
+}
+.link-chip .dot { flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--text-3); }
 .link-chip[data-state=ok] .dot { background: var(--mint); }
 .link-chip[data-state=connecting] .dot { background: var(--sun); animation: blink 1.2s steps(2) infinite; }
 .link-chip[data-state=lost] { color: var(--rose); }

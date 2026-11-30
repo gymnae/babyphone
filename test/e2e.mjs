@@ -429,6 +429,16 @@ try {
     await parent.waitForFunction(() => window.__parent.link.status === 'connected', null, { timeout: 30000 });
     step('internet gone for 20 s: no alarm, controls still work over the direct connection');
 
+    // A new device that cannot connect says why, instead of waiting forever.
+    const guest = await phone('guest');
+    await guest.route('**/api/token', r => r.fulfill({ status: 429, contentType: 'application/json', body: '{"error":"RATE_LIMITED"}' }));
+    await guest.goto(`${BASE}/#join=ABCD-EFGH-JKMN`);
+    await guest.waitForSelector('#screen-join:not([hidden])');
+    await guest.click('#btn-join');
+    await guest.waitForFunction(() => /Too many tries/.test(document.querySelector('#join-status').textContent), null, { timeout: 10000 });
+    await guest.close();
+    step('joining: a refused connection is explained on the screen');
+
     // The baby station disappears: alarm within ~15 s
     await baby.close();
     const t0 = Date.now();
