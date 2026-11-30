@@ -236,6 +236,7 @@ export class Family {
         store.set('epoch', epoch);
         replaceMembers(list);
         this.handlers.onRekey?.(key);
+        this.changed();         // open device lists drop the removed device right away
     }
 
     /** Removes a device: new key for everyone else, then the old room is retired. */

@@ -148,9 +148,13 @@ try {
         for (let k = 0; k < 4; k++) { bursts.gain.setValueAtTime(loud, t0 + k * 1.3); bursts.gain.setValueAtTime(0, t0 + k * 1.3 + 1); }
         const at = (node, gain) => { const g = c.createGain(); g.gain.setValueAtTime(0, 0); g.gain.setValueAtTime(gain, t0); node.connect(g); return g; };
         const gates = { brown: gateFor(at(brown, 1)), voice: gateFor(at(voice, loud)), cry: gateFor(cry.connect(bursts)) };
+        const most = {};
+        const watch = setInterval(() => { for (const [k, g] of Object.entries(gates)) most[k] = Math.max(most[k] || 0, ...g.levels); }, 100);
         brown.start(); voice.start(); cry.start(); wobble.start();
         await new Promise(r => setTimeout(r, 6500));
-        const out = Object.fromEntries(Object.entries(gates).map(([k, g]) => [k, { cried: g.cried, db: Math.round(g.db) }]));
+        clearInterval(watch);
+        const { ledCount } = await import('/js/meter.js');
+        const out = Object.fromEntries(Object.entries(gates).map(([k, g]) => [k, { cried: g.cried, db: Math.round(g.db), leds: ledCount(most[k]) }]));
         Object.values(gates).forEach(g => g.stop());
         [brown, voice, cry, wobble].forEach(n => n.stop());
         return out;
@@ -158,7 +162,10 @@ try {
     assert.equal(detector.cry.cried, 1, `a baby's cry counts (${JSON.stringify(detector)})`);
     assert.equal(detector.brown.cried, 0, `rumble does not (${JSON.stringify(detector)})`);
     assert.equal(detector.voice.cried, 0, `a deep voice does not (${JSON.stringify(detector)})`);
-    step(`cry detector: cry yes, brown noise (${detector.brown.db} dB) and a deep voice (${detector.voice.db} dB) no`);
+    // The meter: as loud as the cry, a voice or rumble stays below "loud"; the cry reaches it.
+    assert.ok(detector.cry.leds >= 7, `the cry lights "loud" (${JSON.stringify(detector)})`);
+    assert.ok(detector.voice.leds <= 6 && detector.brown.leds <= 6, `talking and rumble stay below "loud" (${JSON.stringify(detector)})`);
+    step(`cry detector and meter: cry yes, brown noise (${detector.brown.db} dB) and a deep voice (${detector.voice.db} dB) no`);
 
     await shot(baby, 'baby-night');
     await sleep(500);
@@ -356,6 +363,8 @@ try {
     assert.equal(ps2.key, bs2.key, 'the remaining parent has the new key');
     assert.notEqual(bs2.key, bs.key, 'the key changed');
     assert.ok(!bs2.members[p2.device] && !ps2.members[p2.device], 'Grandma is gone from the lists');
+    await baby.waitForFunction(id => !document.querySelector(`#baby-sheet .device[data-id="${id}"]`)
+        && document.querySelectorAll('#baby-sheet [data-devices] .device').length === 2, p2.device, { timeout: 5000 });
     await parent.waitForFunction(() => ['quiet', 'sound', 'live', 'cry'].includes(document.querySelector('#hero').dataset.state), null, { timeout: 20000 });
     await baby.waitForFunction(() => window.__babyphone.link.peers('parent').length === 1, null, { timeout: 15000 });
     assert.equal(await alarmKind(parent), null, 'no alarm while the family moved to the new key');
