@@ -168,7 +168,8 @@ export async function startPairing(slot, { onDone, onAdded, doneLabel } = {}) {
 
 /** A pairing connection problem (pair.js problemOf) in words. */
 export function problemText(p) {
-    return p.kind === 'server' ? t('problemServer', p.code) : t({ busy: 'problemBusy', unreachable: 'problemUnreachable', livekit: 'problemLivekit' }[p.kind]);
+    const text = p.kind === 'server' ? t('problemServer', p.code) : t({ busy: 'problemBusy', unreachable: 'problemUnreachable', livekit: 'problemLivekit' }[p.kind]);
+    return p.detail ? `${text} (${p.detail})` : text;
 }
 
 export async function showPairSheet() {
