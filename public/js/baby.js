@@ -330,7 +330,7 @@ function onData(topic, msg, participant, role) {
         if (participant.identity === callFrom) endCall();
     } else if (msg.c === 'call') {
         if (msg.on) { callFrom = participant.identity; stopRinging(); }
-        else if (participant.identity === callFrom) callFrom = null;
+        else if (participant.identity === callFrom) { callFrom = null; gate?.settle(); }
         applyGate();
         applyCamera();
         updateParentMedia();
@@ -343,6 +343,7 @@ function changeSettings(patch, who = null) {
     noteAskers(patch, who);
     saveSettings();
     if (gate) gate.sensitivity = settings.sens;
+    if (before.mode === 'live' && settings.mode !== 'live') gate?.settle();
     applyGate();
     if (before.camera !== settings.camera || before.night !== settings.night) applyCamera();
     if (before.facing !== settings.facing) flipCamera();
@@ -373,6 +374,7 @@ function noiseTimer() {
 
 function endCall() {
     callFrom = null;
+    gate?.settle();
     applyGate();
     applyCamera();
     updateParentMedia();

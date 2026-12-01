@@ -7,15 +7,38 @@
 //   - a leaked invite is useless without that tap, and expires when the host closes the sheet;
 //   - someone who joins with a leaked invite shows a different code than the phone in your hand,
 //     and if they pose as the host, the codes on the two phones differ as well.
+//
+// The other way round works the same: the new phone makes the invite and shows it (#add=…), a
+// family device scans it and hosts that invite. Who made the invite does not matter; the 4 digits
+// and the "Allow" tap on the family device do.
 import { Link } from './link.js';
-import { store, deviceId, newInvite, isValidKey, INVITE_RE } from './store.js';
+import { store, deviceId, newInvite, normalizeInvite, isValidKey, INVITE_RE } from './store.js';
 import { deviceKeys, myName, setMyName, wrapFor, unwrapFrom, validMember, deviceOf, memberList, addMember, replaceMembers, ensureSelf, members } from './family.js';
 
 const enc = new TextEncoder();
 const INVITE_TTL_MS = 10 * 60_000;
 
 export const inviteLink = invite => `${location.origin}/#join=${invite}`;
+/** The code a new device shows, for a family device to scan. */
+export const addLink = invite => `${location.origin}/#add=${invite}`;
 export const isValidInvite = code => typeof code === 'string' && INVITE_RE.test(code);
+
+/**
+ * What a scanned or typed code is: { kind: 'add', invite } (a new device's code, to let it in),
+ * { kind: 'join', invite } (a family device's code, to join it), or null. A bare typed code is
+ * taken as 'add': it is typed on a family device, into the field for the new device's code.
+ */
+export function readCode(text) {
+    const s = String(text || '').trim();
+    const m = /[#&](add|join)=([0-9A-Za-z-]{12,20})(?![0-9A-Za-z])/.exec(s);
+    if (m) {
+        const invite = normalizeInvite(m[2]);
+        return invite ? { kind: m[1], invite } : null;
+    }
+    if (/[/#:]/.test(s)) return null;
+    const invite = normalizeInvite(s);
+    return invite ? { kind: 'add', invite } : null;
+}
 
 async function sas(invite, hostPub, guestPub) {
     const d = await crypto.subtle.digest('SHA-256', enc.encode(`babyphone-sas-v1|${invite}|${hostPub}|${guestPub}`));
@@ -44,11 +67,14 @@ function watchProblems(link, onProblem) {
         .on('connected', () => onProblem?.(null));
 }
 
-/** Host side: shows the code, asks before letting a phone in. */
+/**
+ * Host side: shows the code, asks before letting a phone in. invite: the new phone's own code
+ * (scanned from it) instead of a new one.
+ */
 export class Invite {
-    constructor({ onRequest, onAdded, onClosed, onProblem } = {}) {
+    constructor({ invite = null, onRequest, onAdded, onClosed, onProblem } = {}) {
         this.handlers = { onRequest, onAdded, onClosed, onProblem };
-        this.invite = newInvite();
+        this.invite = invite || newInvite();
         this.pending = null;
         this.done = false;
         this.closed = false;

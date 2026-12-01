@@ -111,11 +111,13 @@ app.use(express.static(path.join(__dirname, 'public'), {
     setHeaders(res) { res.setHeader('Cache-Control', 'no-cache'); }
 }));
 
-// LiveKit's browser client and its encryption worker, served from this origin (no CDN).
+// LiveKit's browser client and its encryption worker, and the QR code reader for browsers
+// without a built-in one (Safari, Firefox), all served from this origin (no CDN).
 const lkDist = path.dirname(require.resolve('livekit-client'));
 const vendor = {
     '/vendor/livekit-client.umd.js': path.join(lkDist, 'livekit-client.umd.js'),
     '/vendor/livekit-client.e2ee.worker.mjs': path.join(lkDist, 'livekit-client.e2ee.worker.mjs'),
+    '/vendor/jsQR.js': require.resolve('jsqr'),
 };
 for (const [route, file] of Object.entries(vendor)) {
     app.get(route, (req, res) => {

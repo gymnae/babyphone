@@ -45,6 +45,8 @@ Any number of parent stations can join. One baby station per family in this draf
 3. Both show `SHA-256("babyphone-sas-v1|" + invite + "|" + hostPub + "|" + guestPub)` as 4 digits. A stranger with a leaked invite has a different key, so the host shows a different code than the phone in your hand; someone posing as the host makes the guest show a different code.
 4. On "Allow", the host sends `pair.ok`: the family key, epoch and member list, encrypted for the guest (ECDH host ↔ guest, HKDF, AES-GCM). "No" lets the next phone ask. The invite ends after one success, when the sheet closes, or after 10 minutes.
 
+**The other way round.** The new device can make the invite instead: "Another device already has it" shows its own `/#add=<invite>` as a QR code and as text, and joins the pairing room as guest right away (repeating `pair.req`, a fresh invite every 10 minutes). A family device scans it in "Add a device" → "Scan its code" (`scan.js`: the browser's `BarcodeDetector` where it reads QR codes, jsQR otherwise; the picture never leaves the device), or types it, or opens the `#add=` link from the system camera. It then hosts that invite exactly as above. Nothing else changes: who made the invite does not matter, the 4 digits and the "Allow" tap on the family device do. A family device's own `#join=` code is refused there with a hint, and a device without a family that opens an `#add=` link is told to scan it on a family device.
+
 **Removing a phone.**
 1. The remover creates a new family key and wraps it for every remaining member with that member's public key (`babyphone-rekey-v1|epoch|id`). It sends `bp.rekey { e, by, list, w: { id: wrapped } }` in the old room.
 2. Online members unwrap it with the sender's public key from their own list (so it proves who sent it), acknowledge, and move to the new room. The removed phone finds no entry for itself and shows "removed".
@@ -66,7 +68,7 @@ Any family member can remove any other, as any member could already do everythin
 
 Made for people who have never paired anything:
 
-- **Welcome:** two choices only, "This is our first device" and "Another device already has it". The second explains where to find "Add a device" and takes a typed code (or a pasted link).
+- **Welcome:** two choices only, "This is our first device" and "Another device already has it". The second shows this device's own code for a family device to scan ("Add a device" → "Scan its code"), and below it takes the family device's code, typed (or a pasted link).
 - **First device:** role (step 1 of 2), then the pairing panel right on the screen (step 2 of 2) instead of in a menu: QR code, three numbered steps, the address and the code to type. After "Yes, same numbers", its "Done" button reads "Start baby station" and starts it. "Connect it later, start now" skips.
 - **New device:** after it is let in, it says "Connected!", suggests the role the family is missing (the host sends `hasBaby` with the key) and starts with the tap on the role. Every start comes from a tap, which browsers need for microphone and sound.
 - The same panel (`ui.js` `startPairing`) is used by "Add a device" later. A parent station alone in its family offers "Connect the baby station" in the main panel.

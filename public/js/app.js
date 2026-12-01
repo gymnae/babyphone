@@ -2,10 +2,11 @@
 //
 // First device:  welcome → "This is our first device" → role → connect the second device → runs.
 // Second device: scans the code (or types it) → name → same numbers on both? → role → runs.
+//                Or the other way round: it shows its own code, a family device scans it.
 // Later starts:  one tap ("Start …"), because browsers only allow sound and microphone after one.
 import { applyI18n, t } from './i18n.js';
 import { store, newFamilyKey, normalizeInvite } from './store.js';
-import { $, showScreen, showPairSheet, startPairing, problemText } from './ui.js';
+import { $, showScreen, showPairSheet, startPairing, problemText, qrSvgFor, toast } from './ui.js';
 import { ensureSelf, myName, members } from './family.js';
 import { askTiltPermission, initOrientation } from './orient.js';
 import { askParentPermissions } from './permissions.js';
@@ -21,7 +22,13 @@ function inviteFromUrl(url = location.href) {
 }
 
 let pendingInvite = inviteFromUrl();
-if (pendingInvite || /[#&](pair|join)=/.test(location.hash)) history.replaceState(null, '', location.pathname);
+// A new device's code, read with the system camera: let that device in (on a family device).
+function addFromUrl(url = location.href) {
+    const m = /[#&]add=([0-9A-Za-z-]{12,20})(?![0-9A-Za-z])/.exec(url);
+    return m ? normalizeInvite(m[1]) : null;
+}
+const addInvite = addFromUrl();
+if (pendingInvite || /[#&](pair|join|add)=/.test(location.hash)) history.replaceState(null, '', location.pathname);
 
 let joined = null;              // { hasBaby } right after this device was let in
 let stopConnect = null;         // the invite shown in set-up step 2
@@ -43,6 +50,15 @@ function showJoin() {
     $('#join-replace').hidden = !store.get('key');
     $('#join-name').value = myName();
     $('#btn-join').disabled = false;
+    showScreen('screen-join');
+}
+
+// Waiting for the family device to allow this one: the same numbers on both screens.
+function showJoinWait() {
+    $('#form-join').hidden = true;
+    $('#join-error').hidden = true;
+    $('#join-replace').hidden = true;
+    $('#join-wait').hidden = false;
     showScreen('screen-join');
 }
 
@@ -78,11 +94,66 @@ $('#form-join').addEventListener('submit', async e => {
 $('#btn-join-cancel').addEventListener('click', () => { join?.finish(); join = null; pendingInvite = null; route(); });
 $('#btn-gone-ok').addEventListener('click', () => { forgetFamily(); location.reload(); });
 
-// Typed (or pasted) code, for a device without a camera.
+// "Another device already has it": this device shows its own code for a family device to scan,
+// or scans (types) the family device's code.
+const OWN_CODE_TTL_MS = 10 * 60_000;
+let own = null;                 // { join, timer }: our own code, while it is shown
+
+function stopOwnCode() {
+    if (!own) return;
+    clearTimeout(own.timer);
+    own.join.finish();
+    own = null;
+}
+
+async function showOwnCode() {
+    stopOwnCode();
+    const { Join, addLink } = await import('./pair.js');
+    const { newInvite, formatInvite } = await import('./store.js');
+    if ($('#screen-code').hidden) return;
+    stopOwnCode();                       // called twice quickly: only the last one stays
+    const code = newInvite();
+    const mine = own = {
+        join: new Join(code, {
+            onProblem: p => {
+                $('#own-problem').textContent = p ? problemText(p) : '';
+                $('#own-problem').hidden = !p;
+            },
+            onCode: digits => {
+                if (own !== mine) return;
+                clearTimeout(mine.timer);
+                showJoinWait();
+                $('#join-code').textContent = digits;
+                $('#join-status').textContent = t('joinWaiting');
+                navigator.vibrate?.(100);
+            },
+            onAccepted: info => { own = null; joined = info || {}; route(); },
+            onDenied: () => {
+                own = null;
+                $('#join-wait').hidden = true;
+                $('#join-error').textContent = t('joinDenied');
+                $('#join-error').hidden = false;
+            },
+        }),
+        // Codes are for now, not for later: a fresh one every few minutes.
+        timer: setTimeout(() => { if (!$('#screen-code').hidden) showOwnCode(); }, OWN_CODE_TTL_MS),
+    };
+    const link = addLink(code);
+    $('#own-qr').innerHTML = await qrSvgFor(link);
+    $('#own-qr').dataset.link = link;
+    $('#own-code-text').textContent = formatInvite(code);
+    $('#own-problem').hidden = true;
+    try { await mine.join.start(myName()); } catch (e) { console.warn('own code', e); }
+}
+
 $('#btn-have').addEventListener('click', () => {
     $('#code-error').hidden = true;
+    $('#code-input').value = '';
+    $('#own-qr').innerHTML = '';
+    delete $('#own-qr').dataset.link;
+    $('#own-code-text').textContent = '····-····-····';
     showScreen('screen-code');
-    $('#code-input').focus();
+    showOwnCode();
 });
 $('#btn-code-back').addEventListener('click', () => route());
 $('#code-input').addEventListener('input', e => {
@@ -107,6 +178,7 @@ $('#form-code').addEventListener('submit', e => {
 function route() {
     stopConnect?.();
     stopConnect = null;
+    stopOwnCode();
     if (pendingInvite) return showJoin();
     const key = store.get('key');
     const role = store.get('role');
@@ -223,3 +295,16 @@ $('#btn-start').addEventListener('click', () => start());
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 
 route();
+
+function letIn(invite) {
+    if (store.get('key')) showPairSheet(invite);
+    else toast(t('addNeedsFamily'), 10_000);
+}
+if (addInvite) letIn(addInvite);
+// The link opened in a tab that shows the app already.
+window.addEventListener('hashchange', () => {
+    const invite = addFromUrl();
+    if (!invite) return;
+    history.replaceState(null, '', location.pathname);
+    letIn(invite);
+});

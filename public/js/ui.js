@@ -90,7 +90,13 @@ function renderAlarm() {
 
 // ---------- Adding a device: QR code, then approval ----------
 let qrModule = null;
-let invite = null;
+let invite = null;            // the Invite being hosted
+let pairSession = null;       // the panel's current use (stop() ends it)
+
+export async function qrSvgFor(text) {
+    qrModule ||= await import('./vendor/qrcode.mjs');
+    return qrSvg(text);
+}
 
 function qrSvg(text) {
     const qr = qrModule.qrcode(0, 'M');
@@ -99,71 +105,139 @@ function qrSvg(text) {
     const n = qr.getModuleCount();
     let d = '';
     for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (qr.isDark(r, c)) d += `M${c + 2} ${r + 2}h1v1h-1z`;
-    return `<svg viewBox="0 0 ${n + 4} ${n + 4}" shape-rendering="crispEdges" role="img" aria-label="QR code"><path fill="#1d1b33" d="${d}"/></svg>`;
+    return `<svg viewBox="0 0 ${n + 4} ${n + 4}" shape-rendering="crispEdges" role="img" aria-label="QR code"><rect width="100%" height="100%" fill="#fff"/><path fill="#1d1b33" d="${d}"/></svg>`;
 }
 
 /**
  * Shows the pairing panel (QR code, typeable code, then the approval) inside slot, and opens a
  * one-time invite. Used by the "Add a device" sheet and by step 2 of the first set-up.
+ * The other way round, the panel scans the new device's code and hosts that one instead
+ * (addInvite: such a code, already scanned, e.g. from an #add= link).
  * onDone: the "Done" button after a device was added (doneLabel names it). Returns stop().
  */
-export async function startPairing(slot, { onDone, onAdded, doneLabel } = {}) {
+export async function startPairing(slot, { onDone, onAdded, doneLabel, addInvite = null } = {}) {
     const panel = $('#pair-panel');
-    const stage = name => ['wait', 'ask', 'done'].forEach(s => { $(`#pair-${s}`).hidden = s !== name; });
-    invite?.stop();
+    const stage = name => ['wait', 'scan', 'link', 'ask', 'done'].forEach(s => { $(`#pair-${s}`).hidden = s !== name; });
+    const session = {};
+    pairSession?.stop();
+    pairSession = session;
     slot.append(panel);
-    stage('wait');
-    $('#pair-expired').hidden = true;
-    $('#pair-problem').hidden = true;
-    $('#pair-qr').innerHTML = '';
-    delete $('#pair-qr').dataset.link;
-    $('#pair-text-code').textContent = '····-····-····';
-    $('#pair-host').textContent = location.host;
     $('#btn-pair-done').textContent = doneLabel || t('done');
     $('#btn-pair-done').onclick = () => onDone?.();
 
     qrModule ||= await import('./vendor/qrcode.mjs');
-    const { Invite } = await import('./pair.js');
+    const { Invite, readCode } = await import('./pair.js');
     const { formatInvite } = await import('./store.js');
-    const current = invite = new Invite({
-        onRequest: ({ name, code, allow, deny }) => {
-            $('#pair-name').textContent = name;
-            $('#pair-code').textContent = code;
-            $('#btn-pair-allow').onclick = async () => {
-                await allow();
-                $('#pair-done-text').textContent = t('pairAdded', name);
-                stage('done');
-                $('#btn-pair-done').focus();
-                window.dispatchEvent(new Event('family-change'));
-                onAdded?.(name);
-            };
-            $('#btn-pair-deny').onclick = () => { deny(); stage('wait'); toast(t('pairDenied')); };
-            stage('ask');
-            chime();
-            navigator.vibrate?.([200, 100, 200]);
-        },
-        // Cannot connect: say why under the code (it would not work for the new device either).
-        onProblem: p => {
-            $('#pair-problem').textContent = p ? problemText(p) : '';
-            $('#pair-problem').hidden = !p;
-        },
-        onClosed: () => {
-            if (invite === current && panel.isConnected && !$('#pair-wait').hidden) {
-                $('#pair-qr').innerHTML = '';
-                $('#pair-text-code').textContent = '';
-                $('#pair-expired').hidden = false;
-            }
-        },
-    });
-    const link = await current.start();
-    if (invite !== current) return () => current.stop();
-    $('#pair-qr').innerHTML = qrSvg(link);
-    $('#pair-qr').dataset.link = link;
-    $('#pair-text-code').textContent = formatInvite(current.invite);
-    $('#btn-pair-copy').onclick = async () => {
-        try { await navigator.clipboard.writeText(link); toast(t('copied')); } catch { prompt('', link); }
+    let stopScan = null;
+    let linkTimer = null;
+    const endScan = () => { stopScan?.(); stopScan = null; };
+
+    // Hosts an invite: our own (shown as a QR code) or, scanned, the new device's.
+    const host = async (scanned = null) => {
+        invite?.stop();
+        clearTimeout(linkTimer);
+        const current = invite = new Invite({
+            invite: scanned,
+            onRequest: ({ name, code, allow, deny }) => {
+                clearTimeout(linkTimer);
+                endScan();
+                $('#pair-name').textContent = name;
+                $('#pair-code').textContent = code;
+                $('#btn-pair-allow').onclick = async () => {
+                    await allow();
+                    $('#pair-done-text').textContent = t('pairAdded', name);
+                    stage('done');
+                    $('#btn-pair-done').focus();
+                    window.dispatchEvent(new Event('family-change'));
+                    onAdded?.(name);
+                };
+                // A scanned code belongs to that one device: after a "No", back to our own code.
+                $('#btn-pair-deny').onclick = () => { deny(); toast(t('pairDenied')); if (scanned) showOwn(); else stage('wait'); };
+                stage('ask');
+                chime();
+                navigator.vibrate?.([200, 100, 200]);
+            },
+            // Cannot connect: say why (it would not work for the new device either).
+            onProblem: p => {
+                const el = scanned ? $('#pair-link-status') : $('#pair-problem');
+                el.textContent = p ? problemText(p) : '';
+                if (!scanned) el.hidden = !p;
+            },
+            onClosed: () => {
+                if (invite !== current || !panel.isConnected) return;
+                if (!scanned && !$('#pair-wait').hidden) {
+                    $('#pair-qr').innerHTML = '';
+                    $('#pair-text-code').textContent = '';
+                    $('#pair-expired').hidden = false;
+                } else if (scanned && !$('#pair-link').hidden) {
+                    $('#pair-link-status').textContent = t('linkExpired');
+                }
+            },
+        });
+        const link = await current.start();
+        if (invite !== current) return;
+        if (scanned) return;
+        $('#pair-qr').innerHTML = qrSvg(link);
+        $('#pair-qr').dataset.link = link;
+        $('#pair-text-code').textContent = formatInvite(current.invite);
+        $('#btn-pair-copy').onclick = async () => {
+            try { await navigator.clipboard.writeText(link); toast(t('copied')); } catch { prompt('', link); }
+        };
     };
-    return () => current.stop();
+
+    const showOwn = () => {
+        endScan();
+        stage('wait');
+        $('#pair-expired').hidden = true;
+        $('#pair-problem').hidden = true;
+        $('#pair-qr').innerHTML = '';
+        delete $('#pair-qr').dataset.link;
+        $('#pair-text-code').textContent = '····-····-····';
+        $('#pair-host').textContent = location.host;
+        return host();
+    };
+
+    // The new device's code: connect to it and wait for its request (it repeats it every 2 s).
+    const linkTo = code => {
+        endScan();
+        stage('link');
+        $('#pair-link-status').textContent = '';
+        linkTimer = setTimeout(() => { if (!$('#pair-link').hidden) $('#pair-link-status').textContent = t('linkSlow'); }, 20_000);
+        host(code).catch(e => { console.warn('pairing', e); $('#pair-link-status').textContent = t('connectFailed'); });
+    };
+
+    // A code read or typed here: only a new device's code lets anyone in.
+    const tryCode = (text, typed) => {
+        const code = readCode(text);
+        const err = $('#scan-error');
+        if (code?.kind === 'add') { err.hidden = true; return linkTo(code.invite); }
+        err.textContent = t(code?.kind === 'join' ? 'scanIsFamily' : typed ? 'codeBad' : 'scanNotOurs');
+        err.hidden = false;
+    };
+
+    $('#btn-pair-scan').onclick = async () => {
+        stage('scan');
+        $('#scan-error').hidden = true;
+        $('#scan-code-input').value = '';
+        endScan();
+        try {
+            const { startScanner } = await import('./scan.js');
+            const stop = await startScanner($('#scan-video'), text => tryCode(text, false));
+            if ($('#pair-scan').hidden || pairSession !== session) stop();
+            else stopScan = stop;
+        } catch (e) {
+            $('#scan-error').textContent = t(e.message === 'noCamera' ? 'scanNoCamera' : 'connectFailed');
+            $('#scan-error').hidden = false;
+        }
+    };
+    $('#form-scan-code').onsubmit = e => { e.preventDefault(); tryCode($('#scan-code-input').value, true); };
+    $('#btn-scan-back').onclick = () => { endScan(); stage('wait'); };
+    $('#btn-link-back').onclick = () => showOwn();
+
+    session.stop = () => { endScan(); clearTimeout(linkTimer); invite?.stop(); invite = null; };
+    if (addInvite) linkTo(addInvite);
+    else await showOwn();
+    return () => { if (pairSession === session) { session.stop(); pairSession = null; } };
 }
 
 /** A pairing connection problem (pair.js problemOf) in words. */
@@ -172,10 +246,11 @@ export function problemText(p) {
     return p.detail ? `${text} (${p.detail})` : text;
 }
 
-export async function showPairSheet() {
+/** addInvite: a new device's code to let in right away (scanned with the system camera). */
+export async function showPairSheet(addInvite = null) {
     const sheet = $('#pair-sheet');
     openSheet(sheet);
-    const pending = startPairing($('#pair-sheet-slot'), { onDone: () => sheet.close() });
+    const pending = startPairing($('#pair-sheet-slot'), { onDone: () => sheet.close(), addInvite });
     sheet.addEventListener('close', () => pending.then(stop => stop()), { once: true });
     await pending;
 }

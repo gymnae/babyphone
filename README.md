@@ -37,7 +37,7 @@
 
 ## Privacy
 
-- The first device creates a random 128-bit **family key**. It never appears in a QR code or link. To add a phone, a family phone shows a **one-time code** (60 random bits, `/#join=…` in the URL fragment, which browsers never send to a server, or typed by hand). Both phones then show the same 4 digits, and only after someone taps "Allow" does the family phone send the key, encrypted for that one phone. A screenshot of the code is useless without that tap and expires when the sheet is closed.
+- The first device creates a random 128-bit **family key**. It never appears in a QR code or link. To add a phone, a family phone shows a **one-time code** (60 random bits, `/#join=…` in the URL fragment, which browsers never send to a server, or typed by hand). Both phones then show the same 4 digits, and only after someone taps "Allow" does the family phone send the key, encrypted for that one phone. A screenshot of the code is useless without that tap and expires when the sheet is closed. It also works the other way round: the new device shows its own one-time code (`/#add=…`), and a family device scans it in "Add a device" (or types it); the same 4 digits and the same tap decide.
 - Every phone has its own key pair. **Removing a phone** creates a new family key, encrypted separately for each remaining phone, so the removed one cannot read it. The old room is then closed and refused by the server; phones that were off at that moment are told to be added again.
 - **All audio and video is end-to-end encrypted** with the key (LiveKit E2EE), so neither this server nor the LiveKit server can listen in. Data messages are additionally sealed with AES-GCM under a key derived from the family key.
 - **Direct connections** are set up with sealed messages through the family room, so only family phones can set one up and the server cannot read or change the details (including the encryption fingerprints of the connection). Sound and picture are then encrypted between the two phones (DTLS-SRTP). Without `STUN_URLS`, only the phones' own network addresses are used and no outside server is contacted. There is no TURN: relaying is what LiveKit does already, end-to-end encrypted.
@@ -106,7 +106,7 @@ npm test                                                                        
 The LiveKit dev server uses publicly known keys, so keep it on `127.0.0.1`.
 
 `npm test` runs three suites in headless Chromium:
-- **End to end** (`test/e2e.mjs`): a baby station and a parent station with a cry-like fake microphone. Pairing with approval, encryption, voice activation, live listening, picture, night picture, sleep sound (pink and brown measured, not mistaken for the child, ducking, timer), video call, talk-back, the wake-up clock, the child's call, the power-nap alarm, settings sync, adding a second parent phone and removing it again, the connection-lost alarm, and no Content-Security-Policy violations.
+- **End to end** (`test/e2e.mjs`): a baby station and a parent station with a cry-like fake microphone. Pairing with approval, encryption, voice activation, live listening, picture, night picture, sleep sound (pink and brown measured, not mistaken for the child, ducking, timer), video call, talk-back, the wake-up clock, the child's call, the power-nap alarm, settings sync, adding a second parent phone and removing it again, adding a device the other way round (its code read back from the QR image), the connection-lost alarm, and no Content-Security-Policy violations.
 - **Security** (`test/security.mjs`): intruders without the family key: one with a leaked pairing code (needs approval, gets nothing when denied, code works once), one who only knows the room name, one in the room without encryption, one with the wrong key, a removed phone that kept the old key, and a phone that was off during the removal. They must not get into the room, be heard by the child, change settings, get the new key or suppress the connection-lost alarm with fake heartbeats. Also checks headers, token claims and the room size limit.
 - **Push** (`test/push.mjs`): plays the push service with a local receiver and decrypts what arrives. Sound, the child's call, "offline" when the baby station disappears (not when it is stopped), "back online", one push per minute during a long cry, only known push services as targets, retired rooms, and the service worker's notifications.
 
@@ -128,6 +128,7 @@ public/js/direct.js  direct phone-to-phone connection (WebRTC) on the home netwo
 public/js/permissions.js  asking for all permissions at start
 public/js/family.js  device keys, the device list, removing a device (new key)
 public/js/pair.js    adding a device: one-time code, 4-digit check, approval
+public/js/scan.js    reading a QR code with the camera (built-in reader or jsQR)
 public/js/push.js    push subscription (parents), push requests (baby station)
 public/js/night-view.js  brightened, smoothed night picture on the parent phone
 public/sw.js         service worker: push notifications
@@ -145,7 +146,7 @@ test/helpers.mjs     shared: pairing with approval, the cry signal
 
 ## License
 
-[AGPL-3.0-or-later](LICENSE). The QR code generator in `public/js/vendor/qrcode.mjs` is MIT (Kazuhiko Arase).
+[AGPL-3.0-or-later](LICENSE). The QR code generator in `public/js/vendor/qrcode.mjs` is MIT (Kazuhiko Arase). The QR code reader [jsQR](https://github.com/cozmo/jsQR) (served from `node_modules` at `/vendor/jsQR.js`, only loaded where the browser has no reader of its own) is Apache-2.0.
 
 ## Known limits of this draft
 
