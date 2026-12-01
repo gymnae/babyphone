@@ -206,6 +206,19 @@ dialog.sheet::backdrop { background: rgb(10 8 25 / .6); backdrop-filter: blur(4p
 }
 .qr svg { display: block; width: 100%; height: auto; stroke: none; }
 #pair-panel .btn { width: 100%; }
+/* Scanning the new device's code (pairing the other way round) */
+.scan-offer { display: grid; gap: 8px; justify-items: center; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--card-2); color: var(--text-2); text-align: center; }
+.scan-view { position: relative; width: min(320px, 100%); margin: 12px auto; aspect-ratio: 1; border-radius: var(--r-m); overflow: hidden; background: #000; }
+.scan-view video { width: 100%; height: 100%; object-fit: cover; display: block; }
+.scan-frame { position: absolute; inset: 14%; border: 3px solid rgb(255 255 255 / .85); border-radius: var(--r-m); box-shadow: 0 0 0 999px rgb(0 0 0 / .25); }
+#btn-pair-scan { display: flex; align-items: center; justify-content: center; gap: 8px; }
+.scan-type { margin-top: 8px; }
+.scan-type .hint { margin: 0; text-align: center; }
+/* The new device's own code, for a family device to scan */
+.own-code { text-align: center; }
+.own-code .qr { width: min(260px, 100%); }
+.or-line { display: flex; align-items: center; gap: 12px; margin: 22px 0 4px; color: var(--text-3); font-size: .9rem; }
+.or-line::before, .or-line::after { content: ""; flex: 1; border-top: 1px solid var(--card-2); }
 .facts { list-style: none; padding: 0; margin: 8px 0 14px; display: grid; gap: 6px; color: var(--text-2); }
 .facts li { display: flex; gap: 10px; align-items: center; }
 .facts .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--text-3); }

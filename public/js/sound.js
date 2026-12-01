@@ -31,6 +31,11 @@ const PITCH_MIN_HZ = 300, PITCH_MAX_HZ = 900, VOICED = 0.5;
 const LOUD_FROM = LEDS[6];        // the first "loud" light
 const CRY_HOLD_MS = 600;
 
+// Open this long without a break and without crying: the sound is the room's new normal (a fan
+// switched on, a TV next door, or the parent device playing this room back within earshot, which
+// otherwise feeds itself forever). Take it as background, so the gate can close again.
+const STUCK_OPEN_MS = 60_000;
+
 /** Loudness in dB above the room's background, as reported to parents: 0 = background. */
 export const REF_MIN_DB = -70;
 
@@ -103,10 +108,15 @@ export class NoiseGate {
         if (loud) this.lastLoud = now;
         if (!this.open && loud) {
             this.open = true;
+            this.openSince = now;
             this.onOpen?.();
         } else if (this.open && now - this.lastLoud > this.holdMs) {
             this.open = false;
             this.onClose?.();
+        }
+        if (this.open && !this.crying && now - this.openSince > STUCK_OPEN_MS) {
+            this.relearn(3000);
+            this.openSince = now;
         }
     }
 
@@ -167,6 +177,18 @@ export class NoiseGate {
      */
     relearn(ms) {
         this.relearnUntil = Math.max(this.relearnUntil, Date.now() + ms);
+    }
+
+    /**
+     * Live listening or a call just ended: close now and take what the room sounds like as
+     * background for a moment. If the parent device was playing this room back within earshot,
+     * that echo would otherwise keep the gate open and the sound flowing. Real noise opens it
+     * again as soon as the moment is over.
+     */
+    settle(ms = 1500) {
+        this.relearn(ms);
+        this.history = 0;
+        if (this.open) { this.open = false; this.onClose?.(); }
     }
 
     /** Highest level since the last call, 0..1. */

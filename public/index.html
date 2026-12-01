@@ -22,6 +22,7 @@
   <defs>
     <symbol id="i-ear" viewBox="0 0 24 24"><path d="M7 9a5 5 0 0 1 10 0c0 3-3 4-3 7a3 3 0 0 1-5.5 1.6"/><path d="M10 9.5a2 2 0 0 1 4 0c0 1.2-1 1.6-1.6 2.3"/></symbol>
     <symbol id="i-wave" viewBox="0 0 24 24"><path d="M3 9c2-2 4-2 6 0s4 2 6 0 4-2 6 0"/><path d="M3 15c2-2 4-2 6 0s4 2 6 0 4-2 6 0"/></symbol>
+    <symbol id="i-scan" viewBox="0 0 24 24"><path d="M4 9V6.5A2.5 2.5 0 0 1 6.5 4H9M15 4h2.5A2.5 2.5 0 0 1 20 6.5V9M20 15v2.5a2.5 2.5 0 0 1-2.5 2.5H15M9 20H6.5A2.5 2.5 0 0 1 4 17.5V15"/><path d="M8 12h8"/></symbol>
     <symbol id="i-cam" viewBox="0 0 24 24"><rect x="3" y="6.5" width="13" height="11" rx="3"/><path d="m16 10.5 4.2-2.4a.5.5 0 0 1 .8.4v7a.5.5 0 0 1-.8.4L16 13.5"/></symbol>
     <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></symbol>
     <symbol id="i-call" viewBox="0 0 24 24"><path d="M6.6 3.5h2.2l1.6 4-2 1.4a11 11 0 0 0 5.7 5.7l1.4-2 4 1.6v2.2a2 2 0 0 1-2.2 2A16 16 0 0 1 4.6 5.7a2 2 0 0 1 2-2.2Z"/></symbol>
@@ -70,15 +71,21 @@
   </div>
 </main>
 
-<!-- ============ Joining by code (no camera, or a laptop) ============ -->
+<!-- ============ Joining: this device shows its code, or scans / types the other's ============ -->
 <main id="screen-code" class="screen setup" hidden>
   <div class="setup-card">
     <h1 data-i18n="codeTitle">Connect to your babyphone</h1>
     <ol class="steps">
       <li><span class="step-n">1</span><span data-i18n="codeStep1">Take the device that already has the babyphone. Open its settings (the gear, or hold the lock on the baby station) and tap "Add a device".</span></li>
-      <li><span class="step-n">2</span><span data-i18n="codeStep2">Point this device's camera at the code that appears and tap the link.</span></li>
-      <li><span class="step-n">3</span><span data-i18n="codeStep3">No camera? Type the code shown under it here:</span></li>
+      <li><span class="step-n">2</span><span data-i18n="ownStep2">Tap "Scan its code" there and point it at this code:</span></li>
     </ol>
+    <div class="own-code">
+      <div class="qr" id="own-qr"></div>
+      <strong class="invite-code" id="own-code-text">····-····-····</strong>
+      <p class="hint warn" id="own-problem" role="alert" hidden></p>
+    </div>
+    <p class="or-line" data-i18n="or">or</p>
+    <p class="hint" data-i18n="codeAlt">Point this device's camera at the code shown there and tap the link. No camera? Type that code here:</p>
     <form id="form-code" class="code-form" novalidate>
       <label class="sr-only" for="code-input" data-i18n="codeLabel">Pairing code</label>
       <input id="code-input" class="code-input" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" placeholder="XXXX-XXXX-XXXX" maxlength="200">
@@ -441,6 +448,26 @@
         <p class="hint warn" id="pair-problem" role="alert" hidden></p>
         <p class="hint warn" id="pair-expired" data-i18n="pairExpired" hidden>This code has expired. Close and open "Add a device" again.</p>
         <p class="hint center" data-i18n="pairOnce">The code works once, and only while this is open.</p>
+        <div class="scan-offer">
+          <span data-i18n="scanOffer">The new device shows a code?</span>
+          <button class="btn" id="btn-pair-scan"><svg class="icon" aria-hidden="true"><use href="#i-scan"/></svg><span data-i18n="scanBtn">Scan its code</span></button>
+        </div>
+      </div>
+      <div id="pair-scan" hidden>
+        <p class="lead" data-i18n="scanLead">Point this camera at the code on the new device.</p>
+        <div class="scan-view"><video id="scan-video" muted playsinline></video><span class="scan-frame" aria-hidden="true"></span></div>
+        <p class="hint warn" id="scan-error" role="alert" hidden></p>
+        <form id="form-scan-code" class="code-form scan-type" novalidate>
+          <label class="hint" for="scan-code-input" data-i18n="scanType">No camera? Type the code shown under it:</label>
+          <input id="scan-code-input" class="code-input" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" placeholder="XXXX-XXXX-XXXX" maxlength="200">
+          <button class="btn btn-primary" type="submit" data-i18n="codeBtn">Connect</button>
+        </form>
+        <button class="btn btn-quiet" id="btn-scan-back" data-i18n="back">Back</button>
+      </div>
+      <div id="pair-link" hidden>
+        <p class="lead" data-i18n="linkLead">Connecting to the new device…</p>
+        <p class="hint" id="pair-link-status" aria-live="polite"></p>
+        <button class="btn btn-quiet" id="btn-link-back" data-i18n="back">Back</button>
       </div>
       <div id="pair-ask" hidden>
         <p class="lead"><strong id="pair-name"></strong> <span data-i18n="pairWants">wants to join.</span></p>

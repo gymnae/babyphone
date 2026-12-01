@@ -326,10 +326,12 @@ try {
 
     // Live listening and the picture are on demand: never saved on the baby station, and off
     // again when the parent device that asked says goodbye (or has been gone for a minute).
-    await parent2.click('#act-live');
+    // (Direct clicks: the fake microphone may be in a crying phase, and the cry alarm on top.)
+    const press = (page, sel) => page.$eval(sel, b => b.click());
+    await press(parent2, '#act-live');
     await baby.waitForFunction(() => window.__babyphone.settings.mode === 'live', null, { timeout: 10000 });
     await parent2.waitForFunction(() => document.querySelector('#act-live').getAttribute('aria-pressed') === 'true', null, { timeout: 10000 });
-    await parent2.click('#act-cam');
+    await press(parent2, '#act-cam');
     await baby.waitForFunction(() => window.__babyphone.settings.camera, null, { timeout: 10000 });
     const saved = (await storeOf(baby)).babySettings;
     assert.equal(saved.mode, 'auto', 'live listening is not saved');
@@ -459,6 +461,42 @@ try {
     console.log('  ', await guest.textContent('#join-status'));
     await guest.close();
     step('joining: a refused connection is explained on the screen');
+
+    // The other way round: the new device shows its code, a family device reads it and lets it in.
+    const tablet = await phone('tablet');
+    await tablet.goto(BASE);
+    await tablet.click('#btn-have');
+    await tablet.waitForSelector('#own-qr[data-link]');
+    const ownLink = await tablet.$eval('#own-qr', el => el.dataset.link);
+    assert.match(ownLink, /#add=[0-9A-Z]{12}$/);
+    // The QR code on the screen reads back as that link (jsQR here: no built-in reader on Linux).
+    const svg = await tablet.$eval('#own-qr', el => el.innerHTML);
+    const read = await parent.evaluate(async svg => {
+        const img = new Image();
+        img.src = `data:image/svg+xml,${encodeURIComponent(svg.replace('<svg ', '<svg width="400" height="400" xmlns="http://www.w3.org/2000/svg" '))}`;
+        await img.decode();
+        return (await import('/js/scan.js')).decodeQr(img, null);
+    }, svg);
+    assert.equal(read, ownLink, 'the code reads back');
+    await parent.evaluate(() => import('/js/ui.js').then(m => m.showPairSheet()));
+    await parent.waitForSelector('#pair-qr[data-link]', { state: 'attached' });
+    await parent.click('#btn-pair-scan');
+    await parent.waitForSelector('#pair-scan:not([hidden])');
+    // A family device's code is not a new device's: refused with a hint.
+    await parent.fill('#scan-code-input', await parent.$eval('#pair-qr', el => el.dataset.link));
+    await parent.click('#form-scan-code [type=submit]');
+    await parent.waitForFunction(() => /set up already/.test(document.querySelector('#scan-error').textContent));
+    await parent.fill('#scan-code-input', read);
+    await parent.click('#form-scan-code [type=submit]');
+    const asked = await request(parent);
+    await tablet.waitForFunction(() => /^\d{4}$/.test(document.querySelector('#join-code').textContent), null, { timeout: 20000 });
+    assert.equal(asked.code, await tablet.textContent('#join-code'), 'both show the same numbers');
+    await parent.click('#btn-pair-allow');
+    await tablet.waitForSelector('#screen-role:not([hidden]) #role-joined:not([hidden])', { timeout: 15000 });
+    assert.equal((await storeOf(tablet)).key, (await storeOf(parent)).key, 'the new device got the family key');
+    await parent.click('#btn-pair-done');
+    await tablet.close();
+    step('the other way round: the new device shows its code, the family device reads it and allows it');
 
     // The baby station disappears: alarm within ~15 s
     await baby.close();
